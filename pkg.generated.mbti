@@ -1,0 +1,73 @@
+// Generated file, DON'T EDIT IT
+package "TangJinZhu-Dev/moonbit-csv"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn parse_csv(String, delimiter? : Char) -> Array[Array[String]] raise CsvError
+
+pub fn parse_csv_with_header(String, delimiter? : Char) -> CsvTable raise CsvError
+
+pub fn parse_ini(String) -> IniDoc raise IniError
+
+pub fn stringify_csv(Array[Array[String]], delimiter? : Char, line_ending? : String) -> String
+
+pub fn stringify_ini(IniDoc) -> String
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror CsvError {
+  UnterminatedQuote(line~ : Int32, col~ : Int32)
+  UnexpectedCharAfterQuote(line~ : Int32, col~ : Int32, found~ : Char)
+  BareQuoteInUnquotedField(line~ : Int32, col~ : Int32)
+  InvalidDelimiter(delimiter~ : Char)
+}
+pub fn CsvError::to_string(Self) -> String
+pub impl Show for CsvError
+
+#derive(Eq, @debug.Debug)
+pub(all) suberror IniError {
+  UnclosedSection(line~ : Int32)
+  EmptySectionName(line~ : Int32)
+  UnexpectedTrailingChars(line~ : Int32, content~ : String)
+  MissingEquals(line~ : Int32, content~ : String)
+  EmptyKey(line~ : Int32)
+}
+pub fn IniError::to_string(Self) -> String
+pub impl Show for IniError
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub struct CsvTable {
+  headers : Array[String]
+  rows : Array[Array[String]]
+  // private fields
+}
+pub fn CsvTable::column(Self, String) -> Array[String]?
+pub fn CsvTable::column_count(Self) -> Int32
+pub fn CsvTable::get(Self, Int32, String) -> String?
+pub fn CsvTable::headers(Self) -> Array[String]
+pub fn CsvTable::new(Array[String], Array[Array[String]]) -> Self
+pub fn CsvTable::row_as_map(Self, Int32) -> Map[String, String]?
+pub fn CsvTable::row_count(Self) -> Int32
+pub fn CsvTable::rows(Self) -> Array[Array[String]]
+pub fn CsvTable::to_csv(Self, delimiter? : Char, line_ending? : String) -> String
+
+#derive(Eq, @debug.Debug)
+type IniDoc
+pub fn IniDoc::ensure_section(Self, String) -> Unit
+pub fn IniDoc::get(Self, String, String) -> String?
+pub fn IniDoc::get_or(Self, String, String, String) -> String
+pub fn IniDoc::has_section(Self, String) -> Bool
+pub fn IniDoc::keys(Self, String) -> Array[String]?
+pub fn IniDoc::new() -> Self
+pub fn IniDoc::section(Self, String) -> Map[String, String]?
+pub fn IniDoc::sections(Self) -> Array[String]
+pub fn IniDoc::set(Self, String, String, String) -> Unit
+pub fn IniDoc::to_ini(Self) -> String
+
+// Type aliases
+
+// Traits

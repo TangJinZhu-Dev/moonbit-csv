@@ -1,0 +1,17 @@
+# MoonBit build artifacts and caches
+_build/
+target/
+.mooncakes/
+*.core
+*.wasm
+*.wat
+*.o
+*.a
+
+# Editor & OS files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
