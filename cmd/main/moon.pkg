@@ -1,0 +1,5 @@
+import {
+  "TangJinZhu-Dev/moonbit-csv",
+}
+
+pkgtype(kind: "executable")
