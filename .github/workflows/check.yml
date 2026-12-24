@@ -13,8 +13,24 @@ jobs:
         run: |
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+      - name: Show MoonBit version
+        run: moon version
+      - name: Cache MoonBit registry
+        uses: actions/cache@v4
+        with:
+          path: ~/.moon/registry
+          key: moon-registry-${{ hashFiles('moon.mod') }}
+          restore-keys: |
+            moon-registry-
+      # A fresh runner has no registry index, so resolving the
+      # LL728/moon_encoding dependency fails with exit 255
+      # ("module was not found in the registry") until this runs.
+      - name: Update MoonBit registry
+        run: moon update
       - name: Check
-        run: moon check
+        run: moon check --deny-warn
+      - name: Format check
+        run: moon fmt --check
       - name: Test
         run: moon test
       - name: Run demo
