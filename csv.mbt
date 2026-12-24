@@ -1,15 +1,19 @@
 ///|
-/// Errors returned when parsing malformed CSV input or configuring an invalid delimiter.
+/// Errors returned when parsing malformed CSV input or configuring an invalid delimiter/quote.
 #derive(Eq, Debug)
 pub(all) suberror CsvError {
-  /// A quoted field was opened at `(line, col)` (1-based) and reached EOF without a closing `"`.
+  /// A quoted field was opened at `(line, col)` (1-based) and reached EOF without a closing quote.
   UnterminatedQuote(line~ : Int32, col~ : Int32)
-  /// A closing `"` was followed by a character other than the delimiter, newline, or EOF.
+  /// A closing quote was followed by a character other than the delimiter, newline, or EOF.
   UnexpectedCharAfterQuote(line~ : Int32, col~ : Int32, found~ : Char)
-  /// A `"` appeared inside an unquoted field.
+  /// A quote character appeared inside an unquoted field.
   BareQuoteInUnquotedField(line~ : Int32, col~ : Int32)
-  /// The configured delimiter cannot be `'"'`, `'\n'`, or `'\r'`.
+  /// The configured delimiter cannot be the quote character, `'\n'`, or `'\r'`.
   InvalidDelimiter(delimiter~ : Char)
+  /// The configured quote character cannot be `'\n'` or `'\r'`.
+  InvalidQuote(quote~ : Char)
+  /// In strict-column mode, a row had a different column count than expected.
+  ColumnCountMismatch(line~ : Int32, expected~ : Int32, actual~ : Int32)
 }
 
 ///|
@@ -30,6 +34,14 @@ pub impl Show for CsvError with fn output(self, logger) {
     InvalidDelimiter(delimiter~) =>
       logger.write_string(
         "CSV error: invalid delimiter '\{delimiter}' (cannot be quote or newline)",
+      )
+    InvalidQuote(quote~) =>
+      logger.write_string(
+        "CSV error: invalid quote character '\{quote}' (cannot be newline)",
+      )
+    ColumnCountMismatch(line~, expected~, actual~) =>
+      logger.write_string(
+        "CSV error at line \{line}: expected \{expected} columns, got \{actual}",
       )
   }
 }
@@ -150,6 +162,7 @@ pub fn CsvTable::to_csv(
   self : CsvTable,
   delimiter~ : Char = ',',
   line_ending~ : String = "\n",
+  quote~ : Char = '"',
 ) -> String {
   if self.headers.is_empty() && self.rows.is_empty() {
     return ""
@@ -159,185 +172,42 @@ pub fn CsvTable::to_csv(
   for row in self.rows {
     all_rows.push(row)
   }
-  stringify_csv(all_rows, delimiter~, line_ending~)
-}
-
-///|
-/// Validates that a delimiter is not a quote or newline character.
-fn validate_delimiter(delimiter : Char) -> Unit raise CsvError {
-  if delimiter == '"' || delimiter == '\n' || delimiter == '\r' {
-    raise InvalidDelimiter(delimiter~)
-  }
+  stringify_csv(all_rows, delimiter~, line_ending~, quote~)
 }
 
 ///|
 /// Parses CSV text into a 2D array of string fields (`Array[Array[String]]`).
 ///
 /// Supports:
-/// - RFC 4180 quoted fields (`"..."`) and escaped quotes (`""`)
+/// - RFC 4180 quoted fields (`"..."` or custom quote) and escaped quotes (`""`)
 /// - Quoted fields containing delimiters and embedded newlines (`\n`, `\r\n`)
-/// - Custom single-character delimiters (e.g. `','`, `';'`, `'\t'`)
+/// - Custom single-character delimiters (e.g. `','`, `';'`, `'\t'`, `'|'`)
+/// - Automatic UTF-8 BOM (`U+FEFF`) stripping
 /// - Both LF (`\n`) and CRLF (`\r\n`) line endings
 /// - Trailing newline at EOF (does not produce an extra empty row)
 /// - Empty fields (`a,,c`, `,`)
 ///
 /// Raises `CsvError` with 1-based line and column information on malformed input.
-/// Handle errors with `try ... catch { e => ... }`.
 pub fn parse_csv(
   input : String,
   delimiter~ : Char = ',',
+  quote~ : Char = '"',
 ) -> Array[Array[String]] raise CsvError {
-  validate_delimiter(delimiter)
-  let chars = input.to_array()
-  let len = chars.length()
-  let rows : Array[Array[String]] = []
-  if len == 0 {
-    return rows
-  }
-  let mut i = 0
-  let mut line = 1
-  let mut col = 1
-  while i < len {
-    let row : Array[String] = []
-    let mut row_done = false
-    while !row_done {
-      if i >= len {
-        // Reached EOF right after a delimiter (e.g. "a,") -> trailing empty field
-        row.push("")
-        row_done = true
-      } else if chars[i] == '"' {
-        // Quoted field
-        let quote_line = line
-        let quote_col = col
-        i += 1
-        col += 1
-        let buf = StringBuilder()
-        let mut closed = false
-        while i < len {
-          let ch = chars[i]
-          if ch == '"' {
-            if i + 1 < len && chars[i + 1] == '"' {
-              // Escaped double quote ""
-              buf.write_char('"')
-              i += 2
-              col += 2
-            } else {
-              // Closing quote
-              i += 1
-              col += 1
-              closed = true
-              break
-            }
-          } else if ch == '\r' {
-            if i + 1 < len && chars[i + 1] == '\n' {
-              buf.write_string("\r\n")
-              i += 2
-              line += 1
-              col = 1
-            } else {
-              buf.write_char('\r')
-              i += 1
-              line += 1
-              col = 1
-            }
-          } else if ch == '\n' {
-            buf.write_char('\n')
-            i += 1
-            line += 1
-            col = 1
-          } else {
-            buf.write_char(ch)
-            i += 1
-            col += 1
-          }
-        }
-        if !closed {
-          raise UnterminatedQuote(line=quote_line, col=quote_col)
-        }
-        row.push(buf.to_string())
-        // Expect delimiter, newline, or EOF after closing quote
-        if i >= len {
-          row_done = true
-        } else if chars[i] == delimiter {
-          i += 1
-          col += 1
-        } else if chars[i] == '\r' {
-          if i + 1 < len && chars[i + 1] == '\n' {
-            i += 2
-          } else {
-            i += 1
-          }
-          line += 1
-          col = 1
-          row_done = true
-        } else if chars[i] == '\n' {
-          i += 1
-          line += 1
-          col = 1
-          row_done = true
-        } else {
-          raise UnexpectedCharAfterQuote(line~, col~, found=chars[i])
-        }
-      } else {
-        // Unquoted field
-        let buf = StringBuilder()
-        while i < len {
-          let ch = chars[i]
-          if ch == delimiter {
-            row.push(buf.to_string())
-            i += 1
-            col += 1
-            break
-          } else if ch == '\r' {
-            row.push(buf.to_string())
-            if i + 1 < len && chars[i + 1] == '\n' {
-              i += 2
-            } else {
-              i += 1
-            }
-            line += 1
-            col = 1
-            row_done = true
-            break
-          } else if ch == '\n' {
-            row.push(buf.to_string())
-            i += 1
-            line += 1
-            col = 1
-            row_done = true
-            break
-          } else if ch == '"' {
-            raise BareQuoteInUnquotedField(line~, col~)
-          } else {
-            buf.write_char(ch)
-            i += 1
-            col += 1
-            if i >= len {
-              row.push(buf.to_string())
-              row_done = true
-            }
-          }
-        }
-        // Handle empty field immediately at newline/delimiter or EOF
-        // (Already pushed in all branches above except when buf stayed empty and i==len on entry,
-        // which was handled by the outer `if i >= len` branch.)
-      }
-    }
-    rows.push(row)
-  }
-  rows
+  CsvReader::new(input, delimiter~, quote~).collect()
 }
 
 ///|
 /// Parses CSV text using the first row as column headers.
 ///
+/// Automatically strips a leading UTF-8 BOM (`U+FEFF`).
 /// Empty input produces an empty `CsvTable` (0 headers, 0 rows).
 /// Raises `CsvError` on malformed CSV input.
 pub fn parse_csv_with_header(
   input : String,
   delimiter~ : Char = ',',
+  quote~ : Char = '"',
 ) -> CsvTable raise CsvError {
-  let all_rows = parse_csv(input, delimiter~)
+  let all_rows = parse_csv(input, delimiter~, quote~)
   if all_rows.is_empty() {
     return CsvTable::new([], [])
   }
@@ -350,10 +220,10 @@ pub fn parse_csv_with_header(
 }
 
 ///|
-/// Checks whether a CSV field needs to be enclosed in double quotes.
-fn field_needs_quotes(field : String, delimiter : Char) -> Bool {
+/// Checks whether a CSV field needs to be enclosed in quotes.
+fn field_needs_quotes(field : String, delimiter : Char, quote : Char) -> Bool {
   for ch in field {
-    if ch == delimiter || ch == '"' || ch == '\n' || ch == '\r' {
+    if ch == delimiter || ch == quote || ch == '\n' || ch == '\r' {
       return true
     }
   }
@@ -361,23 +231,25 @@ fn field_needs_quotes(field : String, delimiter : Char) -> Bool {
 }
 
 ///|
-/// Writes a single CSV field to `buf`, quoting and escaping `"` as `""` when needed.
+/// Writes a single CSV field to `buf`, quoting and escaping `quote` when needed.
 fn write_csv_field(
   buf : StringBuilder,
   field : String,
   delimiter : Char,
+  quote : Char,
   force_quote : Bool,
 ) -> Unit {
-  if force_quote || field_needs_quotes(field, delimiter) {
-    buf.write_char('"')
+  if force_quote || field_needs_quotes(field, delimiter, quote) {
+    buf.write_char(quote)
     for ch in field {
-      if ch == '"' {
-        buf.write_string("\"\"")
+      if ch == quote {
+        buf.write_char(quote)
+        buf.write_char(quote)
       } else {
         buf.write_char(ch)
       }
     }
-    buf.write_char('"')
+    buf.write_char(quote)
   } else {
     buf.write_string(field)
   }
@@ -386,14 +258,15 @@ fn write_csv_field(
 ///|
 /// Serializes rows (`Array[Array[String]]`) back to CSV text.
 ///
-/// Fields containing the delimiter, double quotes, `\n`, or `\r` are
-/// automatically quoted, with embedded `"` escaped as `""`. A single-column
-/// row containing an empty string (`[""]`) is emitted as `""` so that
-/// `parse_csv(stringify_csv(rows))` preserves it faithfully.
+/// Fields containing the delimiter, quote character, `\n`, or `\r` are
+/// automatically quoted, with embedded quotes escaped by doubling. A
+/// single-column row containing an empty string (`[""]`) is emitted as `""`
+/// so that `parse_csv(stringify_csv(rows))` preserves it faithfully.
 pub fn stringify_csv(
   rows : Array[Array[String]],
   delimiter~ : Char = ',',
   line_ending~ : String = "\n",
+  quote~ : Char = '"',
 ) -> String {
   let buf = StringBuilder()
   for r_idx, row in rows {
@@ -405,7 +278,7 @@ pub fn stringify_csv(
       if c_idx > 0 {
         buf.write_char(delimiter)
       }
-      write_csv_field(buf, field, delimiter, single_empty)
+      write_csv_field(buf, field, delimiter, quote, single_empty)
     }
   }
   buf.to_string()

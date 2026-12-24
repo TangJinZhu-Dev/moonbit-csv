@@ -248,3 +248,73 @@ test "csv: error invalid delimiter rejected" {
   assert_true(e2 is InvalidDelimiter(delimiter='\n'))
   assert_true(e3 is InvalidDelimiter(delimiter='\r'))
 }
+
+///|
+test "csv: strip_bom handles leading BOM, BOM-only, and interior BOM" {
+  @test.assert_eq(@moonbit-csv.strip_bom("\u{FEFF}a,b\n1,2"), "a,b\n1,2")
+  @test.assert_eq(@moonbit-csv.strip_bom("a,b\n1,2"), "a,b\n1,2")
+  @test.assert_eq(@moonbit-csv.strip_bom("\u{FEFF}"), "")
+  @test.assert_eq(@moonbit-csv.strip_bom("a,\u{FEFF}b"), "a,\u{FEFF}b")
+}
+
+///|
+test "csv: parse_csv automatically strips UTF-8 BOM" {
+  let rows = @moonbit-csv.parse_csv("\u{FEFF}id,name\n1,Alice")
+  @test.assert_eq(rows, [["id", "name"], ["1", "Alice"]])
+  @test.assert_eq(@moonbit-csv.parse_csv("\u{FEFF}"), [])
+}
+
+///|
+test "csv: parse_csv_with_header automatically strips UTF-8 BOM from first column" {
+  let table = @moonbit-csv.parse_csv_with_header("\u{FEFF}id,name\n1,Alice")
+  @test.assert_eq(table.headers(), ["id", "name"])
+  @test.assert_eq(table.get(0, "id"), Some("1"))
+  @test.assert_eq(table.get(0, "name"), Some("Alice"))
+}
+
+///|
+test "csv: custom single-quote character parse and stringify" {
+  let input = "name,note\n'Smith, John','it''s ok'"
+  let rows = @moonbit-csv.parse_csv(input, quote='\'')
+  @test.assert_eq(rows, [["name", "note"], ["Smith, John", "it's ok"]])
+  let encoded = @moonbit-csv.stringify_csv(rows, quote='\'')
+  @test.assert_eq(encoded, input)
+}
+
+///|
+test "csv: invalid quote character rejected" {
+  let e1 = @test.expect_error(() => @moonbit-csv.parse_csv("a,b", quote='\n'))
+  let e2 = @test.expect_error(() => @moonbit-csv.parse_csv("a,b", quote='\r'))
+  let e3 = @test.expect_error(() => {
+    @moonbit-csv.parse_csv("a,b", delimiter='\'', quote='\'')
+  })
+  assert_true(e1 is InvalidQuote(quote='\n'))
+  assert_true(e2 is InvalidQuote(quote='\r'))
+  assert_true(e3 is InvalidDelimiter(delimiter='\''))
+}
+
+///|
+test "csv: custom delimiter pipe" {
+  let input = "id|service|msg\n1|auth|\"ok | fast\""
+  let rows = @moonbit-csv.parse_csv(input, delimiter='|')
+  @test.assert_eq(rows, [["id", "service", "msg"], ["1", "auth", "ok | fast"]])
+}
+
+///|
+test "csv: surrogate pair emoji does not skew error column" {
+  let input = "a,b\n🚀,x\"y"
+  let err = @test.expect_error(() => @moonbit-csv.parse_csv(input))
+  match err {
+    BareQuoteInUnquotedField(line~, col~) => {
+      @test.assert_eq(line, 2)
+      @test.assert_eq(col, 4)
+    }
+    _ => fail("expected BareQuoteInUnquotedField")
+  }
+}
+
+///|
+test "csv: bare CR line endings handled" {
+  let rows = @moonbit-csv.parse_csv("a,b\r1,2\r3,4\r")
+  @test.assert_eq(rows, [["a", "b"], ["1", "2"], ["3", "4"]])
+}

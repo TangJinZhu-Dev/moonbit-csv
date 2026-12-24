@@ -6,15 +6,69 @@ import {
 }
 
 // Values
-pub fn parse_csv(String, delimiter? : Char) -> Array[Array[String]] raise CsvError
+pub fn compare_values(Value, Value) -> Int32?
 
-pub fn parse_csv_with_header(String, delimiter? : Char) -> CsvTable raise CsvError
+pub fn decode_bytes(Bytes) -> (String, Encoding)
 
-pub fn parse_ini(String) -> IniDoc raise IniError
+pub fn decode_bytes_with(Bytes, Encoding) -> String
 
-pub fn stringify_csv(Array[Array[String]], delimiter? : Char, line_ending? : String) -> String
+pub fn decode_table_with_schema(CsvTable, Schema) -> DecodeResult
 
-pub fn stringify_ini(IniDoc) -> String
+pub fn decode_with_schema(String, Schema, delimiter? : Char, quote? : Char) -> DecodeResult raise CsvError
+
+pub fn decode_with_schema_auto(String, Schema) -> (Dialect, DecodeResult) raise CsvError
+
+pub fn detect_encoding(Bytes) -> Encoding
+
+pub fn diagnose_any(Bytes, sample_size? : Int32, has_header? : Bool?) -> ParseAnyResult
+
+pub fn diff_by_key(TypedTable, TypedTable, String) -> DiffResult
+
+pub fn diff_csv_by_key(CsvTable, CsvTable, String) -> DiffResult
+
+pub fn encode_bytes(String, Encoding) -> Bytes?
+
+pub fn eval_expr(TypedRow, Expr) -> Bool
+
+pub fn filter(TypedTable, Expr) -> TypedTable
+
+pub fn infer_and_decode(CsvTable, sample_size? : Int32, strict? : Bool) -> (Schema, DecodeResult, HeaderReport)
+
+pub fn infer_schema(CsvTable, sample_size? : Int32, strict? : Bool) -> Schema
+
+pub fn infer_schema_from_rows(Array[String], Array[Array[String]], sample_size? : Int32, strict? : Bool) -> Schema
+
+pub fn is_valid_utf8(Bytes) -> Bool
+
+pub fn normalize_headers(Array[String], Array[Array[String]]) -> HeaderReport
+
+pub fn normalize_table(CsvTable) -> (CsvTable, HeaderReport)
+
+pub fn parse_any(Bytes, sample_size? : Int32, strict_columns? : Bool, has_header? : Bool?) -> ParseAnyResult
+
+pub fn parse_csv(String, delimiter? : Char, quote? : Char) -> Array[Array[String]] raise CsvError
+
+pub fn parse_csv_auto(String) -> (Dialect, Array[Array[String]]) raise CsvError
+
+pub fn parse_csv_with_dialect(String, Dialect) -> Array[Array[String]] raise CsvError
+
+pub fn parse_csv_with_header(String, delimiter? : Char, quote? : Char) -> CsvTable raise CsvError
+
+pub fn parse_recovering(String, delimiter? : Char, quote? : Char, strict_columns? : Bool) -> (Array[Array[String]], Array[RowError]) raise CsvError
+
+pub fn parse_table_auto(String) -> (Dialect, CsvTable) raise CsvError
+
+pub fn parse_table_with_dialect(String, Dialect) -> CsvTable raise CsvError
+
+pub fn query(TypedTable, predicate? : Expr?, columns? : Array[String]?) -> TypedTable
+
+pub fn select(TypedTable, Array[String]) -> TypedTable
+
+pub fn sniff_dialect(String) -> Dialect
+
+pub fn stringify_csv(Array[Array[String]], delimiter? : Char, line_ending? : String, quote? : Char) -> String
+
+pub fn strip_bom(String) -> String
 
 // Errors
 #derive(Eq, @debug.Debug)
@@ -23,22 +77,41 @@ pub(all) suberror CsvError {
   UnexpectedCharAfterQuote(line~ : Int32, col~ : Int32, found~ : Char)
   BareQuoteInUnquotedField(line~ : Int32, col~ : Int32)
   InvalidDelimiter(delimiter~ : Char)
+  InvalidQuote(quote~ : Char)
+  ColumnCountMismatch(line~ : Int32, expected~ : Int32, actual~ : Int32)
 }
 pub fn CsvError::to_string(Self) -> String
 pub impl Show for CsvError
 
-#derive(Eq, @debug.Debug)
-pub(all) suberror IniError {
-  UnclosedSection(line~ : Int32)
-  EmptySectionName(line~ : Int32)
-  UnexpectedTrailingChars(line~ : Int32, content~ : String)
-  MissingEquals(line~ : Int32, content~ : String)
-  EmptyKey(line~ : Int32)
-}
-pub fn IniError::to_string(Self) -> String
-pub impl Show for IniError
-
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub struct ColumnDef {
+  name : String
+  col_type : ColumnType
+  optional : Bool
+}
+pub fn ColumnDef::new(String, ColumnType, optional? : Bool) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ColumnType {
+  Int
+  Float
+  Bool
+  Date
+  Text
+}
+pub fn ColumnType::to_string(Self) -> String
+pub impl Show for ColumnType
+
+type CsvReader
+pub fn CsvReader::collect(Self) -> Array[Array[String]] raise CsvError
+pub fn CsvReader::current_line(Self) -> Int32
+pub fn CsvReader::from_dialect(String, Dialect) -> Self raise CsvError
+pub fn CsvReader::is_eof(Self) -> Bool
+pub fn CsvReader::new(String, delimiter? : Char, quote? : Char) -> Self raise CsvError
+pub fn CsvReader::next_row(Self) -> Array[String]? raise CsvError
+pub fn CsvReader::rows_read(Self) -> Int32
+
 #derive(Eq, @debug.Debug)
 pub struct CsvTable {
   headers : Array[String]
@@ -53,20 +126,229 @@ pub fn CsvTable::new(Array[String], Array[Array[String]]) -> Self
 pub fn CsvTable::row_as_map(Self, Int32) -> Map[String, String]?
 pub fn CsvTable::row_count(Self) -> Int32
 pub fn CsvTable::rows(Self) -> Array[Array[String]]
-pub fn CsvTable::to_csv(Self, delimiter? : Char, line_ending? : String) -> String
+pub fn CsvTable::to_csv(Self, delimiter? : Char, line_ending? : String, quote? : Char) -> String
 
 #derive(Eq, @debug.Debug)
-type IniDoc
-pub fn IniDoc::ensure_section(Self, String) -> Unit
-pub fn IniDoc::get(Self, String, String) -> String?
-pub fn IniDoc::get_or(Self, String, String, String) -> String
-pub fn IniDoc::has_section(Self, String) -> Bool
-pub fn IniDoc::keys(Self, String) -> Array[String]?
-pub fn IniDoc::new() -> Self
-pub fn IniDoc::section(Self, String) -> Map[String, String]?
-pub fn IniDoc::sections(Self) -> Array[String]
-pub fn IniDoc::set(Self, String, String, String) -> Unit
-pub fn IniDoc::to_ini(Self) -> String
+pub struct Date {
+  year : Int32
+  month : Int32
+  day : Int32
+}
+pub fn Date::new(Int32, Int32, Int32) -> Self
+pub fn Date::to_string(Self) -> String
+pub impl Show for Date
+
+#derive(Eq, @debug.Debug)
+pub struct DecodeResult {
+  rows : Array[TypedRow]
+  errors : Array[SchemaError]
+}
+pub fn DecodeResult::errors(Self) -> Array[SchemaError]
+pub fn DecodeResult::is_ok(Self) -> Bool
+pub fn DecodeResult::rows(Self) -> Array[TypedRow]
+
+#derive(Eq, @debug.Debug)
+pub struct Diagnostic {
+  line : Int32
+  col : Int32
+  field : String
+  kind : DiagnosticKind
+  actual : String
+  message : String
+}
+pub fn Diagnostic::to_string(Self) -> String
+pub impl Show for Diagnostic
+
+#derive(Eq, @debug.Debug)
+pub(all) enum DiagnosticKind {
+  SyntaxError
+  TypeError
+  MissingValue
+  EmptyHeader
+  DuplicateHeader
+  EmptyColumn
+  DuplicateKey
+  MissingKey
+}
+pub fn DiagnosticKind::to_string(Self) -> String
+pub impl Show for DiagnosticKind
+
+#derive(Eq, @debug.Debug)
+pub struct Dialect {
+  delimiter : Char
+  quote : Char
+  has_header : Bool
+}
+pub fn Dialect::new(delimiter? : Char, quote? : Char, has_header? : Bool) -> Self
+pub fn Dialect::to_string(Self) -> String
+pub impl Show for Dialect
+
+#derive(Eq, @debug.Debug)
+pub struct DiffResult {
+  key_column : String
+  added : Array[TypedRow]
+  removed : Array[TypedRow]
+  changed : Array[RowDiff]
+  unchanged_count : Int32
+  diagnostics : Array[Diagnostic]
+}
+pub fn DiffResult::has_changes(Self) -> Bool
+pub fn DiffResult::is_ok(Self) -> Bool
+pub fn DiffResult::summary(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Encoding {
+  Utf8
+  Utf8Bom
+  Gbk
+  Utf16Le
+  Utf16Be
+}
+pub fn Encoding::to_string(Self) -> String
+pub impl Show for Encoding
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Expr {
+  Eq(String, Value)
+  Ne(String, Value)
+  Gt(String, Value)
+  Lt(String, Value)
+  Gte(String, Value)
+  Lte(String, Value)
+  In(String, Array[Value])
+  IsNull(String)
+  And(Expr, Expr)
+  Or(Expr, Expr)
+  Not(Expr)
+}
+pub fn Expr::and_with(Self, Self) -> Self
+pub fn Expr::eq(String, Value) -> Self
+pub fn Expr::gt(String, Value) -> Self
+pub fn Expr::gte(String, Value) -> Self
+pub fn Expr::in_list(String, Array[Value]) -> Self
+pub fn Expr::is_null(String) -> Self
+pub fn Expr::lt(String, Value) -> Self
+pub fn Expr::lte(String, Value) -> Self
+pub fn Expr::ne(String, Value) -> Self
+pub fn Expr::not(Self) -> Self
+pub fn Expr::or_with(Self, Self) -> Self
+
+#derive(Eq, @debug.Debug)
+pub struct FieldChange {
+  field : String
+  old_value : Value
+  new_value : Value
+}
+pub fn FieldChange::to_string(Self) -> String
+pub impl Show for FieldChange
+
+#derive(Eq, @debug.Debug)
+pub struct HeaderReport {
+  headers : Array[String]
+  empty_columns : Array[String]
+  warnings : Array[Diagnostic]
+}
+
+#derive(Eq, @debug.Debug)
+pub struct ParseAnyResult {
+  encoding : Encoding
+  dialect : Dialect
+  schema : Schema
+  rows : Array[TypedRow]
+  errors : Array[Diagnostic]
+  warnings : Array[Diagnostic]
+  empty_columns : Array[String]
+  total_data_rows : Int32
+}
+pub fn ParseAnyResult::all_diagnostics(Self) -> Array[Diagnostic]
+pub fn ParseAnyResult::diff_by_key(Self, Self, String) -> DiffResult
+pub fn ParseAnyResult::filter(Self, Expr) -> TypedTable
+pub fn ParseAnyResult::is_ok(Self) -> Bool
+pub fn ParseAnyResult::query(Self, predicate? : Expr?, columns? : Array[String]?) -> TypedTable
+pub fn ParseAnyResult::select(Self, Array[String]) -> TypedTable
+pub fn ParseAnyResult::summary(Self) -> String
+pub fn ParseAnyResult::to_typed_table(Self) -> TypedTable
+
+#derive(Eq, @debug.Debug)
+pub struct RowDiff {
+  key : String
+  old_row : TypedRow
+  new_row : TypedRow
+  changes : Array[FieldChange]
+}
+pub fn RowDiff::to_string(Self) -> String
+pub impl Show for RowDiff
+
+#derive(Eq, @debug.Debug)
+pub struct RowError {
+  line : Int32
+  col : Int32
+  error : CsvError
+  reason : String
+  raw_line : String
+}
+pub fn RowError::to_string(Self) -> String
+pub impl Show for RowError
+
+#derive(Eq, @debug.Debug)
+pub struct Schema {
+  columns : Array[ColumnDef]
+}
+pub fn Schema::new(Array[ColumnDef]) -> Self
+
+#derive(Eq, @debug.Debug)
+pub struct SchemaError {
+  row : Int32
+  column : String
+  expected : ColumnType
+  actual : String
+  message : String
+}
+pub fn SchemaError::to_string(Self) -> String
+pub impl Show for SchemaError
+
+#derive(Eq, @debug.Debug)
+pub struct TypedRow {
+  row_number : Int32
+  values : Map[String, Value]
+}
+pub fn TypedRow::get(Self, String) -> Value?
+pub fn TypedRow::get_bool(Self, String) -> Bool?
+pub fn TypedRow::get_date(Self, String) -> Date?
+pub fn TypedRow::get_float(Self, String) -> Double?
+pub fn TypedRow::get_int(Self, String) -> Int64?
+pub fn TypedRow::get_text(Self, String) -> String?
+pub fn TypedRow::is_null(Self, String) -> Bool
+pub fn TypedRow::row_number(Self) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub struct TypedTable {
+  schema : Schema
+  rows : Array[TypedRow]
+}
+pub fn TypedTable::column_count(Self) -> Int32
+pub fn TypedTable::column_names(Self) -> Array[String]
+pub fn TypedTable::filter(Self, Expr) -> Self
+pub fn TypedTable::new(Schema, Array[TypedRow]) -> Self
+pub fn TypedTable::query(Self, predicate? : Expr?, columns? : Array[String]?) -> Self
+pub fn TypedTable::row_count(Self) -> Int32
+pub fn TypedTable::rows(Self) -> Array[TypedRow]
+pub fn TypedTable::schema(Self) -> Schema
+pub fn TypedTable::select(Self, Array[String]) -> Self
+pub fn TypedTable::to_csv(Self, delimiter? : Char, line_ending? : String, quote? : Char) -> String
+pub fn TypedTable::to_csv_table(Self) -> CsvTable
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Value {
+  IntVal(Int64)
+  FloatVal(Double)
+  BoolVal(Bool)
+  DateVal(Date)
+  TextVal(String)
+  Null
+}
+pub fn Value::to_string(Self) -> String
+pub impl Show for Value
 
 // Type aliases
 

@@ -8,8 +8,12 @@ repository = "https://github.com/TangJinZhu-Dev/moonbit-csv"
 
 license = "MIT"
 
-keywords = [ "csv", "ini", "parser" ]
+keywords = [ "csv", "gbk", "encoding", "dialect", "schema-inference", "diff" ]
 
 preferred_target = "wasm"
 
-description = "A CSV and INI parser library with a small CLI, written in MoonBit."
+description = "Zero-config MoonBit CSV toolkit: auto encoding (UTF-8/BOM/GBK/UTF-16) & dialect sniffing, schema-free type inference, streaming line/col/field diagnostics, primary-key diff, and typed filter/select."
+
+import {
+  "LL728/moon_encoding@0.3.0",
+}

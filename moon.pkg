@@ -1,3 +1,8 @@
 import {
+  "LL728/moon_encoding",
+  "moonbitlang/core/string",
+}
+
+import {
   "moonbitlang/core/test",
 } for "test"
