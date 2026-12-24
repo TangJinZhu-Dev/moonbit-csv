@@ -1,0 +1,5 @@
+ id , name , , amount , amount , , status 
+1,Alpha,,120.5,10,,active
+2,Beta,,85.0,5,,pending
+3,Gamma,,240.0,20,,active
+4,Delta,,BAD_FLOAT,15,,closed

@@ -1,0 +1,6 @@
+req_id;date;service;latency_ms;ok;note
+1001;2026-12-20;gateway;12.4;true;ok
+1002;2026-12-20;billing;245.8;false;"timeout, retry=1
+upstream=stripe-eu"
+1003;2026-12-21;auth;8.2;true;
+1009;2026-12-23;gateway;19.6;yes;"cache hit, warm"

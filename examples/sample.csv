@@ -1,4 +1,4 @@
 id,project,language,stars,notes
-1,moonbit-csv,MoonBit,128,"Fast, zero-dep CSV & INI parser"
+1,moonbit-csv,MoonBit,128,"Fast, zero-dep CSV toolkit with schema & streaming"
 2,tiny-http,MoonBit,256,"Handles ""quoted"" headers cleanly"
 3,wasm-notes,Rust,512,"Supports Unicode: 月兔 & emoji 🚀"
