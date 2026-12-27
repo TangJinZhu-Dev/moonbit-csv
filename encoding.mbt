@@ -139,13 +139,16 @@ pub fn is_valid_utf8(bytes : Bytes) -> Bool {
 ///|
 /// Heuristic for BOM-less UTF-16LE / UTF-16BE containing ASCII/punctuation:
 /// checks NUL-byte distribution on even vs odd byte positions across the sample.
+/// Supports odd byte lengths (e.g. truncated UTF-16 streams) by inspecting
+/// complete 2-byte pairs.
 fn sniff_bomless_utf16(bytes : Bytes) -> Encoding? {
   let len = bytes.length()
-  if len < 4 || len % 2 != 0 {
+  if len < 4 {
     return None
   }
-  let sample_len = if len > 512 { 512 } else { len }
-  let pairs = sample_len / 2
+  let capped = if len > 512 { 512 } else { len }
+  let pairs = capped / 2
+  let sample_len = pairs * 2
   let mut even_nul = 0
   let mut odd_nul = 0
   let mut i = 0
@@ -205,13 +208,7 @@ fn slice_bytes_from(bytes : Bytes, start : Int32) -> Bytes {
   if start >= len {
     return Bytes::make(0, b'\x00')
   }
-  let out : Array[Byte] = []
-  let mut i = start
-  while i < len {
-    out.push(bytes[i])
-    i += 1
-  }
-  Bytes::from_array(out.exact_view())
+  Bytes::makei(len - start, fn(i) { bytes[start + i] })
 }
 
 ///|
@@ -293,11 +290,20 @@ pub fn encode_bytes(text : String, encoding : Encoding) -> Bytes? {
     Utf8Bom =>
       match @moon_encoding.encode(text, "utf-8") {
         Ok(body) => {
-          let out : Array[Byte] = [b'\xEF', b'\xBB', b'\xBF']
-          for i in 0..<body.length() {
-            out.push(body[i])
-          }
-          Some(Bytes::from_array(out.exact_view()))
+          let blen = body.length()
+          Some(
+            Bytes::makei(blen + 3, fn(i) {
+              if i == 0 {
+                b'\xEF'
+              } else if i == 1 {
+                b'\xBB'
+              } else if i == 2 {
+                b'\xBF'
+              } else {
+                body[i - 3]
+              }
+            }),
+          )
         }
         Err(_) => None
       }
@@ -307,22 +313,42 @@ pub fn encode_bytes(text : String, encoding : Encoding) -> Bytes? {
         Err(_) => None
       }
     Utf16Le => {
-      let out : Array[Byte] = [b'\xFF', b'\xFE']
-      for i in 0..<text.length() {
-        let cu = text.at(i).to_int()
-        out.push((cu & 0xFF).to_byte())
-        out.push(((cu >> 8) & 0xFF).to_byte())
-      }
-      Some(Bytes::from_array(out.exact_view()))
+      let n = text.length()
+      Some(
+        Bytes::makei(n * 2 + 2, fn(i) {
+          if i == 0 {
+            b'\xFF'
+          } else if i == 1 {
+            b'\xFE'
+          } else {
+            let cu = text.at((i - 2) / 2).to_int()
+            if (i - 2) % 2 == 0 {
+              (cu & 0xFF).to_byte()
+            } else {
+              ((cu >> 8) & 0xFF).to_byte()
+            }
+          }
+        }),
+      )
     }
     Utf16Be => {
-      let out : Array[Byte] = [b'\xFE', b'\xFF']
-      for i in 0..<text.length() {
-        let cu = text.at(i).to_int()
-        out.push(((cu >> 8) & 0xFF).to_byte())
-        out.push((cu & 0xFF).to_byte())
-      }
-      Some(Bytes::from_array(out.exact_view()))
+      let n = text.length()
+      Some(
+        Bytes::makei(n * 2 + 2, fn(i) {
+          if i == 0 {
+            b'\xFE'
+          } else if i == 1 {
+            b'\xFF'
+          } else {
+            let cu = text.at((i - 2) / 2).to_int()
+            if (i - 2) % 2 == 0 {
+              ((cu >> 8) & 0xFF).to_byte()
+            } else {
+              (cu & 0xFF).to_byte()
+            }
+          }
+        }),
+      )
     }
   }
 }

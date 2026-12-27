@@ -248,3 +248,72 @@ test "recover: strict_columns rejects ragged rows with ColumnCountMismatch" {
     errors[1].error is ColumnCountMismatch(line=4, expected=3, actual=4),
   )
 }
+
+///|
+test "stream: mixed CRLF, CR, and LF between rows and inside quoted fields" {
+  let input = "id,body\r\n1,\"a\r\nb\rc\nd\"\r2,plain\n3,\"tail\r\"\r\n"
+  let reader = @moonbit-csv.CsvReader::new(input)
+  @test.assert_eq(reader.next_row(), Some(["id", "body"]))
+  @test.assert_eq(reader.current_line(), 2)
+  @test.assert_eq(reader.next_row(), Some(["1", "a\r\nb\rc\nd"]))
+  // Row 1 spanned physical lines 2, 3, 4, 5 -> next row starts at line 6
+  @test.assert_eq(reader.current_line(), 6)
+  @test.assert_eq(reader.next_row(), Some(["2", "plain"]))
+  @test.assert_eq(reader.current_line(), 7)
+  @test.assert_eq(reader.next_row(), Some(["3", "tail\r"]))
+  @test.assert_eq(reader.current_line(), 9)
+  @test.assert_eq(reader.next_row(), None)
+}
+
+///|
+test "stream: very long unquoted and quoted fields (>64KB) roundtrip cleanly" {
+  let big_plain = String::make(70000, 'x')
+  let big_quoted = String::make(40000, 'y') +
+    "\",with\nnewline," +
+    String::make(40000, 'z')
+  let rows = [["id", "plain", "quoted"], ["1", big_plain, big_quoted]]
+  let encoded = @moonbit-csv.stringify_csv(rows)
+  let decoded = @moonbit-csv.parse_csv(encoded)
+  @test.assert_eq(decoded.length(), 2)
+  @test.assert_eq(decoded[1][1].length(), 70000)
+  @test.assert_eq(decoded[1][1], big_plain)
+  @test.assert_eq(decoded[1][2], big_quoted)
+}
+
+///|
+test "recover: unterminated quote after multiline quoted field skips cleanly without cascading error" {
+  let input = "id,a,b\n1,\"multi\nline\",\"unclosed\n2,ok_a,ok_b\n3,tail_a,tail_b"
+  let (rows, errors) = @moonbit-csv.parse_recovering(input)
+  @test.assert_eq(rows, [
+    ["id", "a", "b"],
+    ["2", "ok_a", "ok_b"],
+    ["3", "tail_a", "tail_b"],
+  ])
+  @test.assert_eq(errors.length(), 1)
+  @test.assert_eq(errors[0].line, 3)
+  @test.assert_eq(errors[0].col, 7)
+  assert_true(errors[0].error is UnterminatedQuote(line=3, col=7))
+}
+
+///|
+test "recover: unclosed quote after earlier valid quoted field reports exact opening column" {
+  let input = "id,a,b\n1,\"good\",\"unclosed\n2,\"next\",\"ok\""
+  let (rows, errors) = @moonbit-csv.parse_recovering(input)
+  @test.assert_eq(rows, [["id", "a", "b"], ["2", "next", "ok"]])
+  @test.assert_eq(errors.length(), 1)
+  @test.assert_eq(errors[0].line, 2)
+  // Exact column of opening quote of `"unclosed` (col 10), not `"good"` (col 3)
+  @test.assert_eq(errors[0].col, 10)
+  assert_true(errors[0].error is UnterminatedQuote(line=2, col=10))
+}
+
+///|
+test "recover: BOM on line 1 excluded from raw_line and column on syntax error" {
+  let input = "\u{FEFF}a,\"unclosed\n1,2"
+  let (rows, errors) = @moonbit-csv.parse_recovering(input)
+  @test.assert_eq(rows, [["1", "2"]])
+  @test.assert_eq(errors.length(), 1)
+  @test.assert_eq(errors[0].line, 1)
+  @test.assert_eq(errors[0].col, 3)
+  @test.assert_eq(errors[0].raw_line, "a,\"unclosed")
+}

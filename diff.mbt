@@ -93,14 +93,14 @@ pub fn DiffResult::summary(self : DiffResult) -> String {
 }
 
 ///|
-/// Semantic equality between two `Value`s (treats numerically equal `IntVal`
-/// and `FloatVal` as equal so schema widening does not create spurious diffs).
+/// Exact semantic equality between two `Value`s (treats numerically equal
+/// `IntVal` and `FloatVal` as equal without losing precision above 2^53).
 fn values_equal(a : Value, b : Value) -> Bool {
   match (a, b) {
     (IntVal(x), IntVal(y)) => x == y
     (FloatVal(x), FloatVal(y)) => x == y
-    (IntVal(x), FloatVal(y)) => x.to_double() == y
-    (FloatVal(x), IntVal(y)) => x == y.to_double()
+    (IntVal(x), FloatVal(y)) => compare_int64_double(x, y) == Some(0)
+    (FloatVal(x), IntVal(y)) => compare_int64_double(y, x) == Some(0)
     (BoolVal(x), BoolVal(y)) => x == y
     (DateVal(x), DateVal(y)) => x == y
     (TextVal(x), TextVal(y)) => x == y
@@ -124,13 +124,14 @@ fn extract_key_string(row : TypedRow, key_column : String) -> String? {
   match row.get(key_column) {
     None | Some(Null) => None
     Some(TextVal(s)) => {
-      let t = s.trim().to_owned()
+      let t = trim_fast(s)
       if t.is_empty() {
         None
       } else {
         Some(t)
       }
     }
+    Some(FloatVal(f)) => if f == 0.0 { Some("0") } else { Some(f.to_string()) }
     Some(v) => Some(v.to_string())
   }
 }
@@ -300,14 +301,22 @@ pub fn ParseAnyResult::diff_by_key(
 
 ///|
 /// Compares two `CsvTable`s by `key_column` by inferring strict typed schemas
-/// (so no rows are dropped) and running `diff_by_key`.
+/// across all rows (so no rows are dropped) and running `diff_by_key`.
 pub fn diff_csv_by_key(
   old : CsvTable,
   new : CsvTable,
   key_column : String,
 ) -> DiffResult {
-  let (old_schema, old_dec, _) = infer_and_decode(old, strict=true)
-  let (new_schema, new_dec, _) = infer_and_decode(new, strict=true)
+  let (old_schema, old_dec, _) = infer_and_decode(
+    old,
+    sample_size=0,
+    strict=true,
+  )
+  let (new_schema, new_dec, _) = infer_and_decode(
+    new,
+    sample_size=0,
+    strict=true,
+  )
   diff_by_key(
     TypedTable::new(old_schema, old_dec.rows),
     TypedTable::new(new_schema, new_dec.rows),

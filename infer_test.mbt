@@ -251,3 +251,52 @@ test "infer: Diagnostic::to_string and ParseAnyResult::summary and all_diagnosti
   )
   assert_true(res.errors[0].to_string().contains("field 'val'"))
 }
+
+///|
+test "infer: header-only CSV and BOM-only bytes edge cases" {
+  let hdr_only = @moonbit-csv.encode_bytes("id,name,score\n", Utf8).unwrap()
+  let r1 = @moonbit-csv.parse_any(hdr_only)
+  @test.assert_eq(r1.is_ok(), true)
+  @test.assert_eq(r1.dialect.has_header, true)
+  @test.assert_eq(r1.schema.columns.length(), 3)
+  @test.assert_eq(r1.rows.length(), 0)
+  @test.assert_eq(r1.total_data_rows, 0)
+  @test.assert_eq(r1.empty_columns, [])
+  @test.assert_eq(r1.warnings.length(), 0)
+
+  // Dirty header-only CSV with explicit has_header=Some(true)
+  let dirty_hdr = @moonbit-csv.encode_bytes("id,,amt,amt\n", Utf8).unwrap()
+  let r2 = @moonbit-csv.parse_any(dirty_hdr, has_header=Some(true))
+  @test.assert_eq(r2.dialect.has_header, true)
+  @test.assert_eq(r2.to_typed_table().column_names(), [
+    "id", "col_1", "amt", "amt_2",
+  ])
+  @test.assert_eq(r2.warnings.length(), 2)
+  @test.assert_eq(r2.empty_columns, [])
+
+  // Explicit has_header=Some(false) overrides sniffed true and updates res.dialect
+  let force_no_hdr = @moonbit-csv.encode_bytes("id,score\n1,95\n", Utf8).unwrap()
+  let r3 = @moonbit-csv.parse_any(force_no_hdr, has_header=Some(false))
+  @test.assert_eq(r3.dialect.has_header, false)
+  @test.assert_eq(r3.to_typed_table().column_names(), ["col_0", "col_1"])
+  @test.assert_eq(r3.total_data_rows, 2)
+
+  // UTF-8 BOM-only and UTF-16LE BOM-only files
+  let bom_only = Bytes::from_array([b'\xEF', b'\xBB', b'\xBF'])
+  let r_bom = @moonbit-csv.parse_any(bom_only)
+  @test.assert_eq(r_bom.encoding, Utf8Bom)
+  @test.assert_eq(r_bom.is_ok(), true)
+  @test.assert_eq(r_bom.rows.length(), 0)
+}
+
+///|
+test "infer: Int64 min/max and overflow handling" {
+  let csv = "id,big\n1,9223372036854775807\n2,-9223372036854775808\n"
+  let res = @moonbit-csv.parse_any(
+    @moonbit-csv.encode_bytes(csv, Utf8).unwrap(),
+  )
+  @test.assert_eq(res.is_ok(), true)
+  @test.assert_eq(res.schema.columns[1].col_type, Int)
+  @test.assert_eq(res.rows[0].get_int("big"), Some(9223372036854775807L))
+  @test.assert_eq(res.rows[1].get_int("big"), Some(-9223372036854775808L))
+}

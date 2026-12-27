@@ -192,3 +192,43 @@ test "dialect: sniff large >20 row input accurately" {
   @test.assert_eq(d.quote, '"')
   @test.assert_eq(d.has_header, true)
 }
+
+///|
+test "dialect: sniff recovers past unclosed quote on row 1 or row 2" {
+  let broken_row1 = "1;Alice;\"unclosed\n2;Bob;ok\n3;Cara;ok\n4;Dan;ok"
+  let d1 = @moonbit-csv.sniff_dialect(broken_row1)
+  @test.assert_eq(d1.delimiter, ';')
+  @test.assert_eq(d1.quote, '"')
+
+  let broken_row2 = "id;name;note\n1;Alice;\"unclosed\n2;Bob;ok\n3;Cara;ok"
+  let d2 = @moonbit-csv.sniff_dialect(broken_row2)
+  @test.assert_eq(d2.delimiter, ';')
+  @test.assert_eq(d2.has_header, true)
+}
+
+///|
+test "dialect: delimiter ambiguity with unquoted/quoted commas and pipes in values" {
+  // Semicolon has consistent 2 columns on all rows; commas appear only in data rows
+  let semi = "id;coords\n1;10,20,30\n2;40,50,60\n3;70,80,90"
+  @test.assert_eq(@moonbit-csv.sniff_dialect(semi).delimiter, ';')
+
+  // Single-quoted fields containing double quotes and commas inside
+  let sq = "name,quote\n'Alice','She said \"hi\", ok'\n'Bob','He said \"bye\", ok'"
+  let d_sq = @moonbit-csv.sniff_dialect(sq)
+  @test.assert_eq(d_sq.delimiter, ',')
+  @test.assert_eq(d_sq.quote, '\'')
+
+  // Single-column CSV with header vs without header
+  let single_hdr = "score\n10\n20\n30"
+  let d_sh = @moonbit-csv.sniff_dialect(single_hdr)
+  @test.assert_eq(d_sh.delimiter, ',')
+  @test.assert_eq(d_sh.has_header, true)
+}
+
+///|
+test "dialect: mixed CR/CRLF/LF line endings sniff accurately" {
+  let mixed = "id;city;score\r1;Beijing;99.5\r\n2;Shanghai;88.0\n3;Shenzhen;91.0\r"
+  let d = @moonbit-csv.sniff_dialect(mixed)
+  @test.assert_eq(d.delimiter, ';')
+  @test.assert_eq(d.has_header, true)
+}

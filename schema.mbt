@@ -265,9 +265,25 @@ fn is_ascii_digit(cu : Int32) -> Bool {
 }
 
 ///|
+/// Trims leading/trailing whitespace, returning `raw` directly without
+/// allocating when neither boundary character is whitespace.
+fn trim_fast(raw : String) -> String {
+  let len = raw.length()
+  if len == 0 {
+    return raw
+  }
+  let first = raw.at(0).to_int()
+  let last = raw.at(len - 1).to_int()
+  if first > 32 && first < 127 && last > 32 && last < 127 {
+    return raw
+  }
+  raw.trim().to_owned()
+}
+
+///|
 /// Strictly parses a decimal base-10 integer string into `Int64`.
 fn parse_int_cell(raw : String) -> Int64? {
-  let trimmed = raw.trim().to_owned()
+  let trimmed = trim_fast(raw)
   let len = trimmed.length()
   if len == 0 {
     return None
@@ -295,7 +311,7 @@ fn parse_int_cell(raw : String) -> Int64? {
 ///|
 /// Strictly parses a decimal floating-point number (rejecting NaN/Infinity).
 fn parse_float_cell(raw : String) -> Double? {
-  let trimmed = raw.trim().to_owned()
+  let trimmed = trim_fast(raw)
   let len = trimmed.length()
   if len == 0 {
     return None
@@ -358,7 +374,12 @@ fn parse_float_cell(raw : String) -> Double? {
 ///|
 /// Parses a boolean cell (`true`/`false`/`1`/`0`/`yes`/`no`, case-insensitive).
 fn parse_bool_cell(raw : String) -> Bool? {
-  let lower = raw.trim().to_owned().to_lower()
+  let trimmed = trim_fast(raw)
+  let len = trimmed.length()
+  if len == 0 || len > 5 {
+    return None
+  }
+  let lower = trimmed.to_lower()
   match lower {
     "true" | "1" | "yes" => Some(true)
     "false" | "0" | "no" => Some(false)
@@ -384,7 +405,7 @@ fn days_in_month(year : Int32, month : Int32) -> Int32 {
 ///|
 /// Strictly parses an ISO 8601 calendar date (`YYYY-MM-DD`).
 fn parse_date_cell(raw : String) -> Date? {
-  let trimmed = raw.trim().to_owned()
+  let trimmed = trim_fast(raw)
   if trimmed.length() != 10 {
     return None
   }
@@ -392,17 +413,27 @@ fn parse_date_cell(raw : String) -> Date? {
     // '-'
     return None
   }
-  for idx in [0, 1, 2, 3, 5, 6, 8, 9] {
-    if !is_ascii_digit(trimmed.at(idx).to_int()) {
-      return None
-    }
+  let d0 = trimmed.at(0).to_int()
+  let d1 = trimmed.at(1).to_int()
+  let d2 = trimmed.at(2).to_int()
+  let d3 = trimmed.at(3).to_int()
+  let d5 = trimmed.at(5).to_int()
+  let d6 = trimmed.at(6).to_int()
+  let d8 = trimmed.at(8).to_int()
+  let d9 = trimmed.at(9).to_int()
+  if !is_ascii_digit(d0) ||
+    !is_ascii_digit(d1) ||
+    !is_ascii_digit(d2) ||
+    !is_ascii_digit(d3) ||
+    !is_ascii_digit(d5) ||
+    !is_ascii_digit(d6) ||
+    !is_ascii_digit(d8) ||
+    !is_ascii_digit(d9) {
+    return None
   }
-  let year = (trimmed.at(0).to_int() - 48) * 1000 +
-    (trimmed.at(1).to_int() - 48) * 100 +
-    (trimmed.at(2).to_int() - 48) * 10 +
-    (trimmed.at(3).to_int() - 48)
-  let month = (trimmed.at(5).to_int() - 48) * 10 + (trimmed.at(6).to_int() - 48)
-  let day = (trimmed.at(8).to_int() - 48) * 10 + (trimmed.at(9).to_int() - 48)
+  let year = (d0 - 48) * 1000 + (d1 - 48) * 100 + (d2 - 48) * 10 + (d3 - 48)
+  let month = (d5 - 48) * 10 + (d6 - 48)
+  let day = (d8 - 48) * 10 + (d9 - 48)
   if month < 1 || month > 12 {
     return None
   }

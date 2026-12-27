@@ -151,3 +151,82 @@ test "diff: diff_csv_by_key works directly on CsvTable" {
   @test.assert_eq(diff.changed.length(), 1)
   @test.assert_eq(diff.added.length(), 1)
 }
+
+///|
+test "diff: triple duplicate keys record every extra duplicate line" {
+  let old_bytes = @moonbit-csv.encode_bytes(
+    "id,val\n1,first\n1,second\n1,third\n",
+    Utf8,
+  ).unwrap()
+  let new_bytes = @moonbit-csv.encode_bytes("id,val\n1,first\n", Utf8).unwrap()
+  let diff = @moonbit-csv.parse_any(old_bytes).diff_by_key(
+    @moonbit-csv.parse_any(new_bytes),
+    "id",
+  )
+  @test.assert_eq(diff.is_ok(), false)
+  @test.assert_eq(diff.diagnostics.length(), 2)
+  @test.assert_eq(diff.diagnostics[0].kind, DuplicateKey)
+  @test.assert_eq(diff.diagnostics[0].line, 3)
+  @test.assert_eq(diff.diagnostics[1].kind, DuplicateKey)
+  @test.assert_eq(diff.diagnostics[1].line, 4)
+  @test.assert_eq(diff.unchanged_count, 1)
+}
+
+///|
+test "diff: diff_csv_by_key does not drop rows beyond 100-row default sample" {
+  let old_rows : Array[Array[String]] = []
+  let new_rows : Array[Array[String]] = []
+  for i in 1..<=115 {
+    let val = if i == 112 { "TEXT_AFTER_100" } else { i.to_string() }
+    old_rows.push([i.to_string(), val])
+    let new_val = if i == 112 { "TEXT_CHANGED" } else { i.to_string() }
+    new_rows.push([i.to_string(), new_val])
+  }
+  let t1 = @moonbit-csv.CsvTable::new(["id", "code"], old_rows)
+  let t2 = @moonbit-csv.CsvTable::new(["id", "code"], new_rows)
+  let diff = @moonbit-csv.diff_csv_by_key(t1, t2, "id")
+  @test.assert_eq(diff.is_ok(), true)
+  @test.assert_eq(diff.unchanged_count, 114)
+  @test.assert_eq(diff.changed.length(), 1)
+  @test.assert_eq(diff.changed[0].key, "112")
+}
+
+///|
+test "diff: header-only empty table vs populated table and large Int64 precision" {
+  let empty_hdr = @moonbit-csv.parse_any(
+    @moonbit-csv.encode_bytes("id,val\n", Utf8).unwrap(),
+  )
+  let non_empty = @moonbit-csv.parse_any(
+    @moonbit-csv.encode_bytes("id,val\n1,10\n2,20\n", Utf8).unwrap(),
+  )
+  let d_add = empty_hdr.diff_by_key(non_empty, "id")
+  @test.assert_eq(d_add.is_ok(), true)
+  @test.assert_eq(d_add.added.length(), 2)
+  @test.assert_eq(d_add.removed.length(), 0)
+
+  // Int64 above 2^53 must NOT falsely equal nearby Double
+  let schema_i = @moonbit-csv.Schema::new([
+    @moonbit-csv.ColumnDef::new("id", Int),
+    @moonbit-csv.ColumnDef::new("big", Int),
+  ])
+  let schema_f = @moonbit-csv.Schema::new([
+    @moonbit-csv.ColumnDef::new("id", Float),
+    @moonbit-csv.ColumnDef::new("big", Float),
+  ])
+  let dec_old = @moonbit-csv.decode_with_schema(
+    "id,big\n0,9007199254740993\n", schema_i,
+  )
+  let dec_new = @moonbit-csv.decode_with_schema(
+    "id,big\n-0.0,9007199254740992.0\n", schema_f,
+  )
+  let d_prec = @moonbit-csv.diff_by_key(
+    @moonbit-csv.TypedTable::new(schema_i, dec_old.rows()),
+    @moonbit-csv.TypedTable::new(schema_f, dec_new.rows()),
+    "id",
+  )
+  // Key 0 matches -0.0, and big 9007199254740993 != 9007199254740992.0
+  @test.assert_eq(d_prec.is_ok(), true)
+  @test.assert_eq(d_prec.changed.length(), 1)
+  @test.assert_eq(d_prec.changed[0].key, "0")
+  @test.assert_eq(d_prec.changed[0].changes[0].field, "big")
+}

@@ -107,20 +107,63 @@ fn compare_dates(a : Date, b : Date) -> Int32 {
 }
 
 ///|
+/// Exact mathematical comparison between an `Int64` and a `Double`, avoiding
+/// precision loss for integers above 2^53 and returning `None` for `NaN`.
+fn compare_int64_double(i : Int64, d : Double) -> Int32? {
+  if d.is_nan() {
+    return None
+  }
+  // -2^63 and +2^63 are exact powers of two in IEEE 754 binary64.
+  if d < -9223372036854775808.0 {
+    return Some(1)
+  }
+  if d >= 9223372036854775808.0 {
+    return Some(-1)
+  }
+  // For d in [-2^63, 2^63), d.trunc() converts losslessly to Int64.
+  let t = d.trunc()
+  let ti = t.to_int64()
+  if i < ti {
+    Some(-1)
+  } else if i > ti {
+    Some(1)
+  } else if d > t {
+    Some(-1)
+  } else if d < t {
+    Some(1)
+  } else {
+    Some(0)
+  }
+}
+
+///|
 /// Orders two typed `Value`s.
 ///
 /// Returns `Some(ord)` (`< 0`, `0`, `> 0`) for comparable types:
-/// - `IntVal` / `FloatVal` (including mixed Int/Float numeric comparisons)
+/// - `IntVal` / `FloatVal` (exact mixed Int64/Double comparison; `NaN` is incomparable)
 /// - `DateVal` (chronological calendar order)
 /// - `BoolVal` (`false < true`)
 /// - `TextVal` (lexicographical order)
-/// Returns `None` if either side is `Null` or the types are incompatible.
+/// Returns `None` if either side is `Null`, `NaN`, or the types are incompatible.
 pub fn compare_values(a : Value, b : Value) -> Int32? {
   match (a, b) {
     (IntVal(x), IntVal(y)) => Some(x.compare(y))
-    (FloatVal(x), FloatVal(y)) => Some(x.compare(y))
-    (IntVal(x), FloatVal(y)) => Some(x.to_double().compare(y))
-    (FloatVal(x), IntVal(y)) => Some(x.compare(y.to_double()))
+    (FloatVal(x), FloatVal(y)) =>
+      if x.is_nan() || y.is_nan() {
+        None
+      } else if x < y {
+        Some(-1)
+      } else if x > y {
+        Some(1)
+      } else {
+        Some(0)
+      }
+    (IntVal(x), FloatVal(y)) => compare_int64_double(x, y)
+    (FloatVal(x), IntVal(y)) =>
+      match compare_int64_double(y, x) {
+        Some(ord) => Some(-ord)
+        None => None
+      }
     (DateVal(x), DateVal(y)) => Some(compare_dates(x, y))
     (BoolVal(x), BoolVal(y)) => Some(x.compare(y))
     (TextVal(x), TextVal(y)) => Some(x.compare(y))

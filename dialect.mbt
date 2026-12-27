@@ -334,35 +334,73 @@ fn count_wrapped_fields(
 }
 
 ///|
-/// Samples up to `max_rows` logical rows using `(delimiter, quote)` and returns
-/// `(rows, parse_failed)`.
+/// Samples up to `max_rows` logical rows using `(delimiter, quote)` with
+/// line-level syntax recovery so a single broken row near the top of a file
+/// does not blind dialect sniffing. Returns `(rows, error_count)`.
 fn sample_rows(
   input : String,
   delimiter : Char,
   quote : Char,
   max_rows : Int32,
-) -> (Array[Array[String]], Bool) {
+) -> (Array[Array[String]], Int32) {
   let rows : Array[Array[String]] = []
-  let mut failed = false
-  try {
-    let reader = CsvReader::new(input, delimiter~, quote~)
-    while rows.length() < max_rows {
+  let mut error_count = 0
+  let reader = CsvReader::new(input, delimiter~, quote~) catch {
+    _ => return (rows, 1)
+  }
+  let len = reader.len
+  let quote_cp = quote.to_int()
+  let mut attempts = 0
+  let max_attempts = max_rows * 2
+  while rows.length() < max_rows && attempts < max_attempts && !reader.is_eof() {
+    attempts += 1
+    let start_pos = reader.pos
+    let start_line = reader.line
+    try {
       match reader.next_row() {
         Some(row) => rows.push(row)
         None => break
       }
+    } catch {
+      err => {
+        error_count += 1
+        let skip_pos = match err {
+          UnterminatedQuote(line~, ..) =>
+            if line > start_line {
+              reader.last_quote_pos
+            } else {
+              start_pos
+            }
+          UnexpectedCharAfterQuote(line~, ..) =>
+            if line > start_line {
+              let (els, ele, _) = physical_line_bounds(input, len, reader.pos)
+              let q_count = count_quote_in_slice(input, els, ele, quote_cp)
+              if q_count > 0 && q_count % 2 == 0 {
+                start_pos
+              } else {
+                reader.pos
+              }
+            } else {
+              reader.pos
+            }
+          _ => reader.pos
+        }
+        let (_, _, next_pos) = physical_line_bounds(input, len, skip_pos)
+        reader.pos = next_pos
+        reader.line = start_line + 1
+        reader.line_start = next_pos
+        reader.col = 1
+      }
     }
-  } catch {
-    _ => failed = true
   }
-  (rows, failed)
+  (rows, error_count)
 }
 
 ///|
 /// Scores a candidate `(delimiter, quote)` parse on the sampled rows.
 fn score_sample(
   rows : Array[Array[String]],
-  failed : Bool,
+  error_count : Int32,
   wrapped : Int32,
 ) -> Int32 {
   let non_empty : Array[Array[String]] = []
@@ -398,10 +436,23 @@ fn score_sample(
   let capped_cols = if mode_cols > 50 { 50 } else { mode_cols }
   let wrap_bonus = if wrapped > 0 { 500 } else { 0 }
   let mut score = consistency * 100 + capped_cols * 10 + wrap_bonus
-  if failed {
-    score = score / 4
+  if error_count > 0 {
+    // Penalize proportionally to error rate while keeping valid-row signal alive
+    score = score * total / (total + error_count * 3)
   }
   score
+}
+
+///|
+/// Returns `true` when `sample` (after any optional leading BOM) is empty or
+/// contains only whitespace, without copying the entire string.
+fn is_blank_after_bom(sample : String) -> Bool {
+  let start = bom_start_offset(sample)
+  let len = sample.length()
+  if start >= len {
+    return true
+  }
+  sample.unsafe_view(start~, end=len).trim().is_empty()
 }
 
 ///|
@@ -412,8 +463,7 @@ fn score_sample(
 /// BOM) across candidate delimiters `','`, `';'`, `'\t'`, and `'|'` and quote
 /// characters `'"'` and `'\''`.
 pub fn sniff_dialect(sample : String) -> Dialect {
-  let text = strip_bom(sample)
-  if text.trim().is_empty() {
+  if is_blank_after_bom(sample) {
     return { delimiter: ',', quote: '"', has_header: false, }
   }
   let candidates : Array[Char] = [',', ';', '\t', '|']
@@ -423,8 +473,8 @@ pub fn sniff_dialect(sample : String) -> Dialect {
   let mut best_score = 0
   let mut best_rows : Array[Array[String]] = []
   for delim in candidates {
-    let double_wrapped = count_wrapped_fields(text, delim, '"', max_rows)
-    let single_wrapped = count_wrapped_fields(text, delim, '\'', max_rows)
+    let double_wrapped = count_wrapped_fields(sample, delim, '"', max_rows)
+    let single_wrapped = count_wrapped_fields(sample, delim, '\'', max_rows)
     let chosen_quote = if double_wrapped > 0 {
       '"'
     } else if single_wrapped > 0 {
@@ -437,8 +487,8 @@ pub fn sniff_dialect(sample : String) -> Dialect {
     } else {
       single_wrapped
     }
-    let (rows, failed) = sample_rows(text, delim, chosen_quote, max_rows)
-    let score = score_sample(rows, failed, wrapped)
+    let (rows, err_count) = sample_rows(sample, delim, chosen_quote, max_rows)
+    let score = score_sample(rows, err_count, wrapped)
     if score > best_score {
       best_score = score
       best_delim = delim
@@ -448,14 +498,14 @@ pub fn sniff_dialect(sample : String) -> Dialect {
   }
   if best_score == 0 {
     // Single-column CSV (no multi-column delimiter found); still detect quote/header.
-    let single_wrapped = count_wrapped_fields(text, ',', '\'', max_rows)
-    let double_wrapped = count_wrapped_fields(text, ',', '"', max_rows)
+    let single_wrapped = count_wrapped_fields(sample, ',', '\'', max_rows)
+    let double_wrapped = count_wrapped_fields(sample, ',', '"', max_rows)
     best_quote = if double_wrapped == 0 && single_wrapped > 0 {
       '\''
     } else {
       '"'
     }
-    let (rows, _) = sample_rows(text, ',', best_quote, max_rows)
+    let (rows, _) = sample_rows(sample, ',', best_quote, max_rows)
     best_rows = rows
   }
   let has_header = detect_has_header(best_rows)

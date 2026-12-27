@@ -303,7 +303,7 @@ fn infer_column_type(
   let mut strict_bool_ok = 0
   for r in 0..<limit {
     let raw = rows[r].get(col_idx).unwrap_or("")
-    let trimmed = raw.trim().to_owned()
+    let trimmed = trim_fast(raw)
     if trimmed.is_empty() {
       empty_count += 1
     } else {
@@ -498,154 +498,23 @@ fn next_recovered_row(
   expected_cols : Ref[Int32?],
   errors : Array[Diagnostic],
 ) -> (Int32, Array[String])? {
-  let len = reader.len
-  while !reader.is_eof() {
-    let start_pos = reader.pos
-    let start_line = reader.line
-    let start_col = reader.col
-    try {
-      match reader.next_row() {
-        Some(row) =>
-          if strict_columns {
-            match expected_cols.val {
-              None => {
-                expected_cols.val = Some(row.length())
-                return Some((start_line, row))
-              }
-              Some(exp) =>
-                if row.length() == exp {
-                  return Some((start_line, row))
-                } else {
-                  let (ls, le, _) = physical_line_bounds(input, len, start_pos)
-                  let raw_line = input.unsafe_substring(start=ls, end=le)
-                  let err = ColumnCountMismatch(
-                    line=start_line,
-                    expected=exp,
-                    actual=row.length(),
-                  )
-                  errors.push({
-                    line: start_line,
-                    col: start_col,
-                    field: "",
-                    kind: SyntaxError,
-                    actual: raw_line,
-                    message: err.to_string(),
-                  })
-                }
-            }
-          } else {
-            return Some((start_line, row))
-          }
-        None => return None
-      }
-    } catch {
-      err => {
-        let (err_line, err_col) = match err {
-          UnterminatedQuote(line~, col~) => (line, col)
-          UnexpectedCharAfterQuote(line~, col~, ..) => (line, col)
-          BareQuoteInUnquotedField(line~, col~) => (line, col)
-          ColumnCountMismatch(line~, ..) => (line, 1)
-          InvalidDelimiter(_) | InvalidQuote(_) => (start_line, start_col)
-        }
-        match err {
-          UnterminatedQuote(_) => {
-            let (ls, le, next_pos) = physical_line_bounds(input, len, start_pos)
-            let raw_line = input.unsafe_substring(start=ls, end=le)
-            errors.push({
-              line: err_line,
-              col: err_col,
-              field: "",
-              kind: SyntaxError,
-              actual: raw_line,
-              message: err.to_string(),
-            })
-            reader.pos = next_pos
-            reader.line = start_line + 1
-            reader.col = 1
-          }
-          UnexpectedCharAfterQuote(line~, ..) =>
-            if line > start_line {
-              let (els, ele, enext) = physical_line_bounds(
-                input,
-                len,
-                reader.pos,
-              )
-              let q_count = count_quote_in_slice(input, els, ele, quote_cp)
-              if q_count > 0 && q_count % 2 == 0 {
-                let (sls, sle, snext) = physical_line_bounds(
-                  input, len, start_pos,
-                )
-                let raw_line = input.unsafe_substring(start=sls, end=sle)
-                let q_col = first_quote_col_in_slice(input, sls, sle, quote_cp)
-                let root_err = UnterminatedQuote(line=start_line, col=q_col)
-                errors.push({
-                  line: start_line,
-                  col: q_col,
-                  field: "",
-                  kind: SyntaxError,
-                  actual: raw_line,
-                  message: root_err.to_string(),
-                })
-                reader.pos = snext
-                reader.line = start_line + 1
-                reader.col = 1
-              } else {
-                let raw_line = input.unsafe_substring(start=els, end=ele)
-                errors.push({
-                  line: err_line,
-                  col: err_col,
-                  field: "",
-                  kind: SyntaxError,
-                  actual: raw_line,
-                  message: err.to_string(),
-                })
-                reader.pos = enext
-                reader.line = err_line + 1
-                reader.col = 1
-              }
-            } else {
-              let (ls, le, next_pos) = physical_line_bounds(
-                input,
-                len,
-                reader.pos,
-              )
-              let raw_line = input.unsafe_substring(start=ls, end=le)
-              errors.push({
-                line: err_line,
-                col: err_col,
-                field: "",
-                kind: SyntaxError,
-                actual: raw_line,
-                message: err.to_string(),
-              })
-              reader.pos = next_pos
-              reader.line = err_line + 1
-              reader.col = 1
-            }
-          _ => {
-            let (ls, le, next_pos) = physical_line_bounds(
-              input,
-              len,
-              reader.pos,
-            )
-            let raw_line = input.unsafe_substring(start=ls, end=le)
-            errors.push({
-              line: err_line,
-              col: err_col,
-              field: "",
-              kind: SyntaxError,
-              actual: raw_line,
-              message: err.to_string(),
-            })
-            reader.pos = next_pos
-            reader.line = err_line + 1
-            reader.col = 1
-          }
-        }
-      }
-    }
-  }
-  None
+  recover_next_row_step(
+    reader,
+    input,
+    quote_cp,
+    strict_columns,
+    expected_cols,
+    fn(re) {
+      errors.push({
+        line: re.line,
+        col: re.col,
+        field: "",
+        kind: SyntaxError,
+        actual: re.raw_line,
+        message: re.reason,
+      })
+    },
+  )
 }
 
 ///|
@@ -745,8 +614,13 @@ pub fn parse_any(
   has_header~ : Bool? = None,
 ) -> ParseAnyResult {
   let (text, encoding) = decode_bytes(bytes)
-  let dialect = sniff_dialect(text)
-  let use_header = has_header.unwrap_or(dialect.has_header)
+  let sniffed = sniff_dialect(text)
+  let use_header = has_header.unwrap_or(sniffed.has_header)
+  let dialect = Dialect::new(
+    delimiter=sniffed.delimiter,
+    quote=sniffed.quote,
+    has_header=use_header,
+  )
   let errors : Array[Diagnostic] = []
   let warnings : Array[Diagnostic] = []
   let empty_columns : Array[String] = []

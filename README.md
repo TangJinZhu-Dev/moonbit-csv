@@ -46,8 +46,8 @@ MoonBit 生态中已有多个优秀的 CSV / 编码 / 表格包，各自专注�
 | `Utf8` | 无 BOM 且通过严格 RFC 3629 UTF-8 校验（拒绝过长编码、代理区、截断与 `> U+10FFFF`） | 全部 Unicode 标量值（含纯 ASCII） |
 | `Utf8Bom` | 前 3 字节 `EF BB BF`（自动剥离） | 全部 Unicode 标量值 |
 | `Gbk` | 非法 UTF-8 自动回退（亦可通过 `decode_bytes_with` 显式指定） | 依托 `LL728/moon_encoding` 的 WHATWG `gbk`/`gb18030` 完整解码器：**覆盖全部 GB2312 / GBK 21,003 个双字节字符及 GB18030 四字节扩展区（完整 Unicode 标量空间）**；非法/截断字节按 WHATWG replacement 策略输出 `U+FFFD` |
-| `Utf16Le` | `FF FE` BOM（或无 BOM 时的偶数长度 NUL 字节分布启发式） | ASCII + 全部 BMP 常用汉字 + 代理对（如 Emoji `🚀`） |
-| `Utf16Be` | `FE FF` BOM（或无 BOM 时的偶数长度 NUL 字节分布启发式） | ASCII + 全部 BMP 常用汉字 + 代理对（如 Emoji `🚀`） |
+| `Utf16Le` | `FF FE` BOM（或无 BOM 时的 NUL 字节分布启发式，兼容奇数字节截断） | ASCII + 全部 BMP 常用汉字 + 代理对（如 Emoji `🚀`） |
+| `Utf16Be` | `FE FF` BOM（或无 BOM 时的 NUL 字节分布启发式，兼容奇数字节截断） | ASCII + 全部 BMP 常用汉字 + 代理对（如 Emoji `🚀`） |
 
 > **边界提示**：无 BOM 时，非 UTF-8 字节默认回退为 `Gbk`（面向中文业务导出场景）。如果原始文件是 Latin-1 / Shift_JIS / Big5 等其他传统编码，请显式指定编码或先使用 `moon_encoding` 转码。
 
@@ -77,8 +77,8 @@ for w in res.warnings {
 }
 ```
 
-- `parse_any(bytes, sample_size~=100, strict_columns~=false, has_header~=None)`：宽容列宽，字段级诊断缺失必填值与类型错误；
-- `diagnose_any(bytes, sample_size~=100, has_header~=None)`：开启 `strict_columns=true`，额外报告行列数错位。
+- `parse_any(bytes, sample_size=100, strict_columns=false, has_header=None)`：宽容列宽，字段级诊断缺失必填值与类型错误；
+- `diagnose_any(bytes, sample_size=100, has_header=None)`：开启 `strict_columns=true`，额外报告行列数错位。
 
 ### 2. 编码嗅探与解码（`encoding.mbt`）
 
@@ -148,7 +148,11 @@ println(result.to_csv())
 
 ## 安装
 
-在 `moon.mod` / `moon.pkg` 中引入：
+使用 `moon add` 添加依赖，并在 `moon.pkg` 中引入：
+
+```bash
+moon add TangJinZhu-Dev/moonbit-csv
+```
 
 ```text
 // moon.pkg
@@ -161,11 +165,11 @@ import {
 
 ## 性能基准（Performance Benchmark）
 
-实测（2026-12-24，云电脑 4 vCPU，`moon run cmd/bench`，Wasm 目标）：内存生成 1,000,000 行日志 CSV（50,788,842 字符，约 50.8 MB）并用 `CsvReader::next_row()` 流式逐行解析（含表头共 1,000,001 行，不建全表），生成+解析端到端墙钟约 **3.1 秒**（两次运行 3.1s / 3.8s），约 **32 万行/秒**端到端吞吐。
+实测（2026-12-25，云电脑 4 vCPU，`moon run cmd/bench`，Wasm 目标）：内存生成 1,000,000 行日志 CSV（50,788,842 字符，约 50.8 MB）并用 `CsvReader::next_row()` 流式逐行解析（含表头共 1,000,001 行，不建全表），生成+解析端到端墙钟约 **2.05 秒**（两次热运行 2.05s / 2.06s，优化前为 3.20s），约 **48.7 万行/秒**端到端吞吐。
 
 | 测试场景 | 数据规模 | 耗时 | 吞吐量 | 备注 |
 | --- | --- | --- | --- | --- |
-| 生成 + `CsvReader::next_row()` 流式遍历 | 1,000,000 行 / 50.8 MB | ~3.1 s | ~32 万行/s | `cmd/bench` 实测，含数据生成 |
+| 生成 + `CsvReader::next_row()` 流式遍历 | 1,000,000 行 / 50.8 MB | ~2.05 s | ~48.7 万行/s | `cmd/bench` 实测，含数据生成（热路径优化前 ~3.20 s） |
 
 ---
 
@@ -182,9 +186,9 @@ import {
 ```bash
 # 代码格式化与静态检查
 moon fmt
-moon check
+moon check --deny-warn
 
-# 运行完整测试套件（128 个单元测试，覆盖编码嗅探/GBK解码/推断/脏表头/流式诊断/Diff/查询/基础解析）
+# 运行完整测试套件（148 个单元测试，覆盖编码嗅探/GBK解码/推断/脏表头/流式诊断/Diff/查询/基础解析与边界情况）
 moon test
 
 # 运行零配置链路演示（内嵌真实 GBK 字节 -> detect + decode + infer + diagnose + 跨编码 diff + filter/select + UTF-16LE）

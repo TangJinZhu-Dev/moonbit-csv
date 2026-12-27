@@ -154,3 +154,113 @@ test "query: end-to-end parse_any on GBK bytes -> filter -> select" {
   @test.assert_eq(bj_big.rows()[0].get_int("单号"), Some(4L))
   @test.assert_eq(bj_big.rows()[0].get_float("金额"), Some(210.0))
 }
+
+///|
+test "query: compare_values exact Int64/Double precision above 2^53 and bounds" {
+  // 2^53 + 1 > 2^53 (must not lose precision via Int64::to_double)
+  @test.assert_eq(
+    @moonbit-csv.compare_values(
+      IntVal(9007199254740993L),
+      FloatVal(9007199254740992.0),
+    ),
+    Some(1),
+  )
+  @test.assert_eq(
+    @moonbit-csv.compare_values(
+      FloatVal(9007199254740992.0),
+      IntVal(9007199254740993L),
+    ),
+    Some(-1),
+  )
+  // Int64::max_value (2^63 - 1) < 2^63 (9223372036854775808.0)
+  @test.assert_eq(
+    @moonbit-csv.compare_values(
+      IntVal(9223372036854775807L),
+      FloatVal(9223372036854775808.0),
+    ),
+    Some(-1),
+  )
+  // Int64::min_value (-2^63) == -9223372036854775808.0
+  @test.assert_eq(
+    @moonbit-csv.compare_values(
+      IntVal(-9223372036854775808L),
+      FloatVal(-9223372036854775808.0),
+    ),
+    Some(0),
+  )
+  // Fractional negative and -0.0 == 0.0 == 0L
+  @test.assert_eq(
+    @moonbit-csv.compare_values(IntVal(0L), FloatVal(-0.5)),
+    Some(1),
+  )
+  @test.assert_eq(
+    @moonbit-csv.compare_values(IntVal(0L), FloatVal(-0.0)),
+    Some(0),
+  )
+  @test.assert_eq(
+    @moonbit-csv.compare_values(FloatVal(-0.0), FloatVal(0.0)),
+    Some(0),
+  )
+}
+
+///|
+test "query: NaN and incompatible type comparisons safely evaluate to None/false" {
+  let nan = 0.0 / 0.0
+  @test.assert_eq(
+    @moonbit-csv.compare_values(FloatVal(nan), FloatVal(1.0)),
+    None,
+  )
+  @test.assert_eq(
+    @moonbit-csv.compare_values(FloatVal(1.0), FloatVal(nan)),
+    None,
+  )
+  @test.assert_eq(@moonbit-csv.compare_values(IntVal(1L), FloatVal(nan)), None)
+  @test.assert_eq(@moonbit-csv.compare_values(FloatVal(nan), IntVal(1L)), None)
+  // Incompatible types return None
+  @test.assert_eq(@moonbit-csv.compare_values(TextVal("10"), IntVal(10L)), None)
+  @test.assert_eq(@moonbit-csv.compare_values(BoolVal(true), IntVal(1L)), None)
+  @test.assert_eq(
+    @moonbit-csv.compare_values(
+      DateVal(@moonbit-csv.Date::new(2026, 1, 1)),
+      TextVal("2026-01-01"),
+    ),
+    None,
+  )
+
+  let t = sample_query_table()
+  @test.assert_eq(
+    t.filter(@moonbit-csv.Expr::gt("score", FloatVal(nan))).row_count(),
+    0,
+  )
+  @test.assert_eq(
+    t.filter(@moonbit-csv.Expr::lt("score", FloatVal(nan))).row_count(),
+    0,
+  )
+  @test.assert_eq(
+    t.filter(@moonbit-csv.Expr::eq("score", FloatVal(nan))).row_count(),
+    0,
+  )
+  @test.assert_eq(
+    t.filter(@moonbit-csv.Expr::ne("score", FloatVal(nan))).row_count(),
+    5,
+  )
+  // Incompatible column predicate matches 0 rows
+  @test.assert_eq(
+    t.filter(@moonbit-csv.Expr::gt("name", IntVal(10L))).row_count(),
+    0,
+  )
+  // Missing column in Expr
+  @test.assert_eq(
+    t.filter(@moonbit-csv.Expr::is_null("does_not_exist")).row_count(),
+    5,
+  )
+  @test.assert_eq(
+    t.filter(@moonbit-csv.Expr::gt("does_not_exist", IntVal(0L))).row_count(),
+    0,
+  )
+  // Bool ordering false < true
+  @test.assert_eq(
+    t.filter(@moonbit-csv.Expr::gt("active", BoolVal(false))).row_count(),
+    3,
+  )
+}

@@ -36,6 +36,32 @@ fn peek_code_point(input : String, len : Int32, pos : Int32) -> (Int32, Int32) {
 }
 
 ///|
+/// Computes the 1-based Unicode scalar (code point) column of UTF-16 offset
+/// `target_pos` on the physical line starting at `line_start`.
+fn codepoint_col_on_line(
+  input : String,
+  line_start : Int32,
+  target_pos : Int32,
+) -> Int32 {
+  let mut col = 1
+  let mut i = line_start
+  while i < target_pos {
+    let cu = input.at(i).to_int()
+    if cu >= 0xD800 && cu <= 0xDBFF && i + 1 < target_pos {
+      let lo = input.at(i + 1).to_int()
+      if lo >= 0xDC00 && lo <= 0xDFFF {
+        i += 2
+        col += 1
+        continue
+      }
+    }
+    i += 1
+    col += 1
+  }
+  col
+}
+
+///|
 /// Validates that delimiter and quote characters are legal and distinct.
 fn validate_csv_chars(delimiter : Char, quote : Char) -> Unit raise CsvError {
   if delimiter == '\n' || delimiter == '\r' || delimiter == quote {
@@ -59,6 +85,11 @@ struct CsvReader {
   mut pos : Int32
   mut line : Int32
   mut col : Int32
+  mut line_start : Int32
+  mut last_quote_pos : Int32
+  mut last_quote_line : Int32
+  mut last_quote_col : Int32
+  mut col_hint : Int32
   mut rows_read : Int32
   delimiter : Char
   quote : Char
@@ -82,6 +113,11 @@ pub fn CsvReader::new(
     pos: start,
     line: 1,
     col: 1,
+    line_start: start,
+    last_quote_pos: start,
+    last_quote_line: 1,
+    last_quote_col: 1,
+    col_hint: 0,
     rows_read: 0,
     delimiter,
     quote,
@@ -119,8 +155,191 @@ pub fn CsvReader::next_row(self : CsvReader) -> Array[String]? raise CsvError {
   let len = self.len
   let delim_cp = self.delimiter.to_int()
   let quote_cp = self.quote.to_int()
-  let row : Array[String] = []
+  let row : Array[String] = if self.col_hint > 0 {
+    Array(capacity=self.col_hint)
+  } else {
+    []
+  }
   let mut row_done = false
+  if delim_cp < 0xD800 && quote_cp < 0xD800 {
+    // Fast BMP hot path: scan UTF-16 code units in local registers without
+    // per-character surrogate decoding or column tracking (column is computed
+    // lazily from `line_start` only on quoted-field open or syntax errors).
+    let mut pos = self.pos
+    let mut line = self.line
+    let mut line_start = self.line_start
+    while !row_done {
+      if pos >= len {
+        // Reached EOF right after a delimiter (e.g. "a,") -> trailing empty field
+        row.push("")
+        row_done = true
+      } else {
+        let first_cu = input.at(pos).to_int()
+        if first_cu == quote_cp {
+          // Quoted field
+          let quote_pos = pos
+          let quote_line = line
+          let quote_col = codepoint_col_on_line(input, line_start, pos)
+          self.last_quote_pos = quote_pos
+          self.last_quote_line = quote_line
+          self.last_quote_col = quote_col
+          pos += 1
+          let mut seg_start = pos
+          let mut buf : StringBuilder? = None
+          let mut closed = false
+          while pos < len {
+            let cu = input.at(pos).to_int()
+            if cu == quote_cp {
+              let next_pos = pos + 1
+              if next_pos < len && input.at(next_pos).to_int() == quote_cp {
+                // Escaped doubled quote
+                let b = match buf {
+                  Some(existing) => existing
+                  None => {
+                    let created = StringBuilder()
+                    buf = Some(created)
+                    created
+                  }
+                }
+                if pos > seg_start {
+                  b.write_view(input.unsafe_view(start=seg_start, end=pos))
+                }
+                b.write_char(self.quote)
+                pos = next_pos + 1
+                seg_start = pos
+                continue
+              }
+              // Closing quote
+              let field_end = pos
+              pos = next_pos
+              closed = true
+              match buf {
+                Some(b) => {
+                  if field_end > seg_start {
+                    b.write_view(
+                      input.unsafe_view(start=seg_start, end=field_end),
+                    )
+                  }
+                  row.push(b.to_string())
+                }
+                None =>
+                  row.push(
+                    input.unsafe_substring(start=seg_start, end=field_end),
+                  )
+              }
+              break
+            } else if cu == 13 {
+              if pos + 1 < len && input.at(pos + 1).to_int() == 10 {
+                pos += 2
+              } else {
+                pos += 1
+              }
+              line += 1
+              line_start = pos
+            } else if cu == 10 {
+              pos += 1
+              line += 1
+              line_start = pos
+            } else {
+              pos += 1
+            }
+          }
+          if !closed {
+            self.pos = pos
+            self.line = line
+            self.line_start = line_start
+            self.col = quote_col
+            raise UnterminatedQuote(line=quote_line, col=quote_col)
+          }
+          // Expect delimiter, newline, or EOF after closing quote
+          if pos >= len {
+            row_done = true
+          } else {
+            let ncu = input.at(pos).to_int()
+            if ncu == delim_cp {
+              pos += 1
+            } else if ncu == 13 {
+              if pos + 1 < len && input.at(pos + 1).to_int() == 10 {
+                pos += 2
+              } else {
+                pos += 1
+              }
+              line += 1
+              line_start = pos
+              row_done = true
+            } else if ncu == 10 {
+              pos += 1
+              line += 1
+              line_start = pos
+              row_done = true
+            } else {
+              let err_col = codepoint_col_on_line(input, line_start, pos)
+              self.pos = pos
+              self.line = line
+              self.line_start = line_start
+              self.col = err_col
+              let (ncp, _) = peek_code_point(input, len, pos)
+              let found = ncp.unsafe_to_char()
+              raise UnexpectedCharAfterQuote(line~, col=err_col, found~)
+            }
+          }
+        } else {
+          // Unquoted field (tight zero-copy scan)
+          let field_start = pos
+          while pos < len {
+            let cu = input.at(pos).to_int()
+            if cu == delim_cp || cu == 10 || cu == 13 || cu == quote_cp {
+              break
+            }
+            pos += 1
+          }
+          if pos >= len {
+            row.push(input.unsafe_substring(start=field_start, end=pos))
+            row_done = true
+          } else {
+            let cu = input.at(pos).to_int()
+            if cu == delim_cp {
+              row.push(input.unsafe_substring(start=field_start, end=pos))
+              pos += 1
+            } else if cu == 10 {
+              row.push(input.unsafe_substring(start=field_start, end=pos))
+              pos += 1
+              line += 1
+              line_start = pos
+              row_done = true
+            } else if cu == 13 {
+              row.push(input.unsafe_substring(start=field_start, end=pos))
+              if pos + 1 < len && input.at(pos + 1).to_int() == 10 {
+                pos += 2
+              } else {
+                pos += 1
+              }
+              line += 1
+              line_start = pos
+              row_done = true
+            } else {
+              // cu == quote_cp
+              let err_col = codepoint_col_on_line(input, line_start, pos)
+              self.pos = pos
+              self.line = line
+              self.line_start = line_start
+              self.col = err_col
+              raise BareQuoteInUnquotedField(line~, col=err_col)
+            }
+          }
+        }
+      }
+    }
+    self.pos = pos
+    self.line = line
+    self.line_start = line_start
+    self.col = 1
+    if self.col_hint == 0 {
+      self.col_hint = row.length()
+    }
+    self.rows_read += 1
+    return Some(row)
+  }
   while !row_done {
     if self.pos >= len {
       // Reached EOF right after a delimiter (e.g. "a,") -> trailing empty field
@@ -130,8 +349,12 @@ pub fn CsvReader::next_row(self : CsvReader) -> Array[String]? raise CsvError {
       let (first_cp, first_w) = peek_code_point(input, len, self.pos)
       if first_cp == quote_cp {
         // Quoted field
+        let quote_pos = self.pos
         let quote_line = self.line
         let quote_col = self.col
+        self.last_quote_pos = quote_pos
+        self.last_quote_line = quote_line
+        self.last_quote_col = quote_col
         self.pos += first_w
         self.col += 1
         let mut seg_start = self.pos
@@ -189,11 +412,13 @@ pub fn CsvReader::next_row(self : CsvReader) -> Array[String]? raise CsvError {
               self.pos += 1
             }
             self.line += 1
+            self.line_start = self.pos
             self.col = 1
           } else if cp == 10 {
             // '\n'
             self.pos += 1
             self.line += 1
+            self.line_start = self.pos
             self.col = 1
           } else {
             self.pos += w
@@ -218,15 +443,17 @@ pub fn CsvReader::next_row(self : CsvReader) -> Array[String]? raise CsvError {
               self.pos += 1
             }
             self.line += 1
+            self.line_start = self.pos
             self.col = 1
             row_done = true
           } else if ncp == 10 {
             self.pos += 1
             self.line += 1
+            self.line_start = self.pos
             self.col = 1
             row_done = true
           } else {
-            let found = input.get_char(self.pos).unwrap_or('?')
+            let found = ncp.unsafe_to_char()
             raise UnexpectedCharAfterQuote(line=self.line, col=self.col, found~)
           }
         }
@@ -248,6 +475,7 @@ pub fn CsvReader::next_row(self : CsvReader) -> Array[String]? raise CsvError {
               self.pos += 1
             }
             self.line += 1
+            self.line_start = self.pos
             self.col = 1
             row_done = true
             break
@@ -255,6 +483,7 @@ pub fn CsvReader::next_row(self : CsvReader) -> Array[String]? raise CsvError {
             row.push(input.unsafe_substring(start=field_start, end=self.pos))
             self.pos += 1
             self.line += 1
+            self.line_start = self.pos
             self.col = 1
             row_done = true
             break
@@ -321,22 +550,24 @@ pub fn RowError::to_string(self : RowError) -> String {
 }
 
 ///|
-/// Finds the start of the physical line containing `pos`, the end of the line
-/// content (before `\r`/`\n`), and the offset of the next physical line.
+/// Finds the start of the physical line containing `pos` (excluding any leading
+/// BOM on line 1), the end of the line content (before `\r`/`\n`), and the
+/// offset of the next physical line.
 fn physical_line_bounds(
   input : String,
   len : Int32,
   pos : Int32,
 ) -> (Int32, Int32, Int32) {
-  let mut line_start = pos
-  while line_start > 0 {
+  let min_start = bom_start_offset(input)
+  let mut line_start = if pos < min_start { min_start } else { pos }
+  while line_start > min_start {
     let prev = input.at(line_start - 1).to_int()
     if prev == 10 || prev == 13 {
       break
     }
     line_start -= 1
   }
-  let mut line_end = pos
+  let mut line_end = if pos < min_start { min_start } else { pos }
   while line_end < len {
     let cu = input.at(line_end).to_int()
     if cu == 10 || cu == 13 {
@@ -378,24 +609,178 @@ fn count_quote_in_slice(
 }
 
 ///|
-/// Finds the 1-based column of the first `quote_cp` in `input[start..end]`.
-fn first_quote_col_in_slice(
+/// Advances `reader` to the next syntactically valid row, skipping malformed
+/// lines and invoking `on_error` for each skipped row/line.
+fn recover_next_row_step(
+  reader : CsvReader,
   input : String,
-  start : Int32,
-  end : Int32,
   quote_cp : Int32,
-) -> Int32 {
-  let mut col = 1
-  let mut i = start
-  while i < end {
-    let (cp, w) = peek_code_point(input, end, i)
-    if cp == quote_cp {
-      return col
+  strict_columns : Bool,
+  expected_cols : Ref[Int32?],
+  on_error : (RowError) -> Unit,
+) -> (Int32, Array[String])? {
+  let len = reader.len
+  while !reader.is_eof() {
+    let start_pos = reader.pos
+    let start_line = reader.line
+    let start_col = reader.col
+    try {
+      match reader.next_row() {
+        Some(row) =>
+          if strict_columns {
+            match expected_cols.val {
+              None => {
+                expected_cols.val = Some(row.length())
+                return Some((start_line, row))
+              }
+              Some(exp) =>
+                if row.length() == exp {
+                  return Some((start_line, row))
+                } else {
+                  let (ls, le, _) = physical_line_bounds(input, len, start_pos)
+                  let raw_line = input.unsafe_substring(start=ls, end=le)
+                  let err = ColumnCountMismatch(
+                    line=start_line,
+                    expected=exp,
+                    actual=row.length(),
+                  )
+                  on_error({
+                    line: start_line,
+                    col: start_col,
+                    error: err,
+                    reason: err.to_string(),
+                    raw_line,
+                  })
+                }
+            }
+          } else {
+            return Some((start_line, row))
+          }
+        None => return None
+      }
+    } catch {
+      err => {
+        let (err_line, err_col) = match err {
+          UnterminatedQuote(line~, col~) => (line, col)
+          UnexpectedCharAfterQuote(line~, col~, ..) => (line, col)
+          BareQuoteInUnquotedField(line~, col~) => (line, col)
+          ColumnCountMismatch(line~, ..) => (line, 1)
+          InvalidDelimiter(_) | InvalidQuote(_) => (start_line, start_col)
+        }
+        match err {
+          UnterminatedQuote(_) => {
+            // Skip through the physical line where the unclosed quote opened so
+            // valid rows following it can still be recovered cleanly.
+            let target_pos = if err_line > start_line {
+              reader.last_quote_pos
+            } else {
+              start_pos
+            }
+            let (ls, le, next_pos) = physical_line_bounds(
+              input, len, target_pos,
+            )
+            let raw_line = input.unsafe_substring(start=ls, end=le)
+            on_error({
+              line: err_line,
+              col: err_col,
+              error: err,
+              reason: err.to_string(),
+              raw_line,
+            })
+            reader.pos = next_pos
+            reader.line = err_line + 1
+            reader.line_start = next_pos
+            reader.col = 1
+          }
+          UnexpectedCharAfterQuote(line~, ..) =>
+            if line > start_line {
+              let (els, ele, enext) = physical_line_bounds(
+                input,
+                len,
+                reader.pos,
+              )
+              let q_count = count_quote_in_slice(input, els, ele, quote_cp)
+              if q_count > 0 && q_count % 2 == 0 {
+                // This later line has balanced quotes and was poisoned by an
+                // unclosed quote opened at `(last_quote_line, last_quote_col)`.
+                // Skip through that opening line and recover everything after it.
+                let open_line = reader.last_quote_line
+                let open_col = reader.last_quote_col
+                let (sls, sle, snext) = physical_line_bounds(
+                  input,
+                  len,
+                  reader.last_quote_pos,
+                )
+                let raw_line = input.unsafe_substring(start=sls, end=sle)
+                let root_err = UnterminatedQuote(line=open_line, col=open_col)
+                on_error({
+                  line: open_line,
+                  col: open_col,
+                  error: root_err,
+                  reason: root_err.to_string(),
+                  raw_line,
+                })
+                reader.pos = snext
+                reader.line = open_line + 1
+                reader.line_start = snext
+                reader.col = 1
+              } else {
+                let raw_line = input.unsafe_substring(start=els, end=ele)
+                on_error({
+                  line: err_line,
+                  col: err_col,
+                  error: err,
+                  reason: err.to_string(),
+                  raw_line,
+                })
+                reader.pos = enext
+                reader.line = err_line + 1
+                reader.line_start = enext
+                reader.col = 1
+              }
+            } else {
+              let (ls, le, next_pos) = physical_line_bounds(
+                input,
+                len,
+                reader.pos,
+              )
+              let raw_line = input.unsafe_substring(start=ls, end=le)
+              on_error({
+                line: err_line,
+                col: err_col,
+                error: err,
+                reason: err.to_string(),
+                raw_line,
+              })
+              reader.pos = next_pos
+              reader.line = err_line + 1
+              reader.line_start = next_pos
+              reader.col = 1
+            }
+          _ => {
+            let (ls, le, next_pos) = physical_line_bounds(
+              input,
+              len,
+              reader.pos,
+            )
+            let raw_line = input.unsafe_substring(start=ls, end=le)
+            on_error({
+              line: err_line,
+              col: err_col,
+              error: err,
+              reason: err.to_string(),
+              raw_line,
+            })
+            reader.pos = next_pos
+            reader.line = err_line + 1
+            reader.line_start = next_pos
+            reader.col = 1
+          }
+        }
+      }
     }
-    col += 1
-    i += w
   }
-  1
+  None
 }
 
 ///|
@@ -418,152 +803,20 @@ pub fn parse_recovering(
   let reader = CsvReader::new(input, delimiter~, quote~)
   let rows : Array[Array[String]] = []
   let errors : Array[RowError] = []
-  let len = reader.len
   let quote_cp = quote.to_int()
-  let mut expected_cols : Int32? = None
-  while !reader.is_eof() {
-    let start_pos = reader.pos
-    let start_line = reader.line
-    let start_col = reader.col
-    try {
-      match reader.next_row() {
-        Some(row) =>
-          if strict_columns {
-            match expected_cols {
-              None => {
-                expected_cols = Some(row.length())
-                rows.push(row)
-              }
-              Some(exp) =>
-                if row.length() == exp {
-                  rows.push(row)
-                } else {
-                  let (ls, le, _) = physical_line_bounds(input, len, start_pos)
-                  let raw_line = input.unsafe_substring(start=ls, end=le)
-                  let err = ColumnCountMismatch(
-                    line=start_line,
-                    expected=exp,
-                    actual=row.length(),
-                  )
-                  errors.push({
-                    line: start_line,
-                    col: start_col,
-                    error: err,
-                    reason: err.to_string(),
-                    raw_line,
-                  })
-                }
-            }
-          } else {
-            rows.push(row)
-          }
-        None => break
-      }
-    } catch {
-      err => {
-        let (err_line, err_col) = match err {
-          UnterminatedQuote(line~, col~) => (line, col)
-          UnexpectedCharAfterQuote(line~, col~, ..) => (line, col)
-          BareQuoteInUnquotedField(line~, col~) => (line, col)
-          ColumnCountMismatch(line~, ..) => (line, 1)
-          InvalidDelimiter(_) | InvalidQuote(_) => (start_line, start_col)
-        }
-        match err {
-          UnterminatedQuote(_) => {
-            // Rewind to the start of the bad row and skip just that physical line
-            // so valid rows following an unclosed quote can still be recovered.
-            let (ls, le, next_pos) = physical_line_bounds(input, len, start_pos)
-            let raw_line = input.unsafe_substring(start=ls, end=le)
-            errors.push({
-              line: err_line,
-              col: err_col,
-              error: err,
-              reason: err.to_string(),
-              raw_line,
-            })
-            reader.pos = next_pos
-            reader.line = start_line + 1
-            reader.col = 1
-          }
-          UnexpectedCharAfterQuote(line~, ..) =>
-            if line > start_line {
-              let (els, ele, enext) = physical_line_bounds(
-                input,
-                len,
-                reader.pos,
-              )
-              let q_count = count_quote_in_slice(input, els, ele, quote_cp)
-              if q_count > 0 && q_count % 2 == 0 {
-                // This later line has balanced quotes and was poisoned by an
-                // unclosed quote on `start_line`. Skip `start_line` and recover
-                // everything after it.
-                let (sls, sle, snext) = physical_line_bounds(
-                  input, len, start_pos,
-                )
-                let raw_line = input.unsafe_substring(start=sls, end=sle)
-                let q_col = first_quote_col_in_slice(input, sls, sle, quote_cp)
-                let root_err = UnterminatedQuote(line=start_line, col=q_col)
-                errors.push({
-                  line: start_line,
-                  col: q_col,
-                  error: root_err,
-                  reason: root_err.to_string(),
-                  raw_line,
-                })
-                reader.pos = snext
-                reader.line = start_line + 1
-                reader.col = 1
-              } else {
-                let raw_line = input.unsafe_substring(start=els, end=ele)
-                errors.push({
-                  line: err_line,
-                  col: err_col,
-                  error: err,
-                  reason: err.to_string(),
-                  raw_line,
-                })
-                reader.pos = enext
-                reader.line = err_line + 1
-                reader.col = 1
-              }
-            } else {
-              let (ls, le, next_pos) = physical_line_bounds(
-                input,
-                len,
-                reader.pos,
-              )
-              let raw_line = input.unsafe_substring(start=ls, end=le)
-              errors.push({
-                line: err_line,
-                col: err_col,
-                error: err,
-                reason: err.to_string(),
-                raw_line,
-              })
-              reader.pos = next_pos
-              reader.line = err_line + 1
-              reader.col = 1
-            }
-          _ => {
-            let (ls, le, next_pos) = physical_line_bounds(
-              input,
-              len,
-              reader.pos,
-            )
-            let raw_line = input.unsafe_substring(start=ls, end=le)
-            errors.push({
-              line: err_line,
-              col: err_col,
-              error: err,
-              reason: err.to_string(),
-              raw_line,
-            })
-            reader.pos = next_pos
-            reader.line = err_line + 1
-            reader.col = 1
-          }
-        }
-      }
+  let expected_cols : Ref[Int32?] = Ref(None)
+  while true {
+    match
+      recover_next_row_step(
+        reader,
+        input,
+        quote_cp,
+        strict_columns,
+        expected_cols,
+        fn(re) { errors.push(re) },
+      ) {
+      Some((_, row)) => rows.push(row)
+      None => break
     }
   }
   (rows, errors)

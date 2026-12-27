@@ -153,3 +153,86 @@ test "encoding: decode_bytes_with explicit override" {
   @test.assert_eq(@moonbit-csv.decode_bytes_with(ascii, Gbk), "a,b")
   @test.assert_eq(@moonbit-csv.decode_bytes_with(ascii, Utf8), "a,b")
 }
+
+///|
+test "encoding: UTF-16LE and UTF-16BE odd byte length with BOM emits U+FFFD" {
+  // BOM FF FE + "a,b" + trailing stray byte 0x7A
+  let odd_le = Bytes::from_array([
+    b'\xFF', b'\xFE', b'a', b'\x00', b',', b'\x00', b'b', b'\x00', b'\x7A',
+  ])
+  let (t_le, e_le) = @moonbit-csv.decode_bytes(odd_le)
+  @test.assert_eq(e_le, Utf16Le)
+  @test.assert_eq(t_le, "a,b\u{FFFD}")
+
+  // BOM FE FF + "a,b" + trailing stray byte 0x7A
+  let odd_be = Bytes::from_array([
+    b'\xFE', b'\xFF', b'\x00', b'a', b'\x00', b',', b'\x00', b'b', b'\x7A',
+  ])
+  let (t_be, e_be) = @moonbit-csv.decode_bytes(odd_be)
+  @test.assert_eq(e_be, Utf16Be)
+  @test.assert_eq(t_be, "a,b\u{FFFD}")
+}
+
+///|
+test "encoding: BOM-less UTF-16LE and UTF-16BE odd byte length still detected" {
+  // Truncated BOM-less UTF-16LE: "a,b\n" + trailing odd byte
+  let odd_le_nobom = Bytes::from_array([
+    b'a', b'\x00', b',', b'\x00', b'b', b'\x00', b'\n', b'\x00', b'1',
+  ])
+  let (t_le, e_le) = @moonbit-csv.decode_bytes(odd_le_nobom)
+  @test.assert_eq(e_le, Utf16Le)
+  @test.assert_eq(t_le, "a,b\n\u{FFFD}")
+
+  // Truncated BOM-less UTF-16BE: "a,b\n" + trailing odd byte
+  let odd_be_nobom = Bytes::from_array([
+    b'\x00', b'a', b'\x00', b',', b'\x00', b'b', b'\x00', b'\n', b'\x00',
+  ])
+  let (t_be, e_be) = @moonbit-csv.decode_bytes(odd_be_nobom)
+  @test.assert_eq(e_be, Utf16Be)
+  @test.assert_eq(t_be, "a,b\n\u{FFFD}")
+}
+
+///|
+test "encoding: UTF-16 unpaired surrogates replaced without swallowing delimiter" {
+  // UTF-16LE BOM + unpaired high surrogate 0xD800 + ',' + unpaired low surrogate 0xDC00 + "ok"
+  let bad_surrogates = Bytes::from_array([
+    b'\xFF', b'\xFE', b'\x00', b'\xD8', b',', b'\x00', b'\x00', b'\xDC', b'o', b'\x00',
+    b'k', b'\x00',
+  ])
+  let (t, enc) = @moonbit-csv.decode_bytes(bad_surrogates)
+  @test.assert_eq(enc, Utf16Le)
+  @test.assert_eq(t, "\u{FFFD},\u{FFFD}ok")
+}
+
+///|
+test "encoding: truncated GBK and invalid GBK trail byte preserve CSV structure" {
+  // "中" (D6 D0) + ',' + truncated lead byte (D6) at EOF
+  let trunc_2b = Bytes::from_array([b'\xD6', b'\xD0', b',', b'\xD6'])
+  let (t1, e1) = @moonbit-csv.decode_bytes(trunc_2b)
+  @test.assert_eq(e1, Gbk)
+  @test.assert_eq(t1, "中,\u{FFFD}")
+
+  // Truncated 4-byte GB18030 sequence (81 30 81) at EOF
+  let trunc_4b = Bytes::from_array([b'a', b',', b'\x81', b'\x30', b'\x81'])
+  let (t2, e2) = @moonbit-csv.decode_bytes(trunc_4b)
+  @test.assert_eq(e2, Gbk)
+  @test.assert_eq(t2, "a,\u{FFFD}")
+
+  // Bad GBK lead byte followed by ASCII delimiter ',' -> ',' must be restored
+  let bad_trail = Bytes::from_array([b'\xD6', b',', b'o', b'k'])
+  let (t3, e3) = @moonbit-csv.decode_bytes(bad_trail)
+  @test.assert_eq(e3, Gbk)
+  @test.assert_eq(t3, "\u{FFFD},ok")
+  let rows = @moonbit-csv.parse_csv(t3)
+  @test.assert_eq(rows, [["\u{FFFD}", "ok"]])
+}
+
+///|
+test "encoding: BOM-only files decode to empty string with detected encoding" {
+  let utf8_bom = Bytes::from_array([b'\xEF', b'\xBB', b'\xBF'])
+  @test.assert_eq(@moonbit-csv.decode_bytes(utf8_bom), ("", Utf8Bom))
+  let le_bom = Bytes::from_array([b'\xFF', b'\xFE'])
+  @test.assert_eq(@moonbit-csv.decode_bytes(le_bom), ("", Utf16Le))
+  let be_bom = Bytes::from_array([b'\xFE', b'\xFF'])
+  @test.assert_eq(@moonbit-csv.decode_bytes(be_bom), ("", Utf16Be))
+}
