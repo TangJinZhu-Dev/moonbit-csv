@@ -35,7 +35,7 @@ MoonBit 生态中已有多个优秀的 CSV / 编码 / 表格包，各自专注�
 
 ## 依赖与复用边界声明
 
-- **外部依赖**：仅依赖 [`LL728/moon_encoding@0.3.0`](https://mooncakes.io/)（**Apache-2.0** 许可，WHATWG Encoding Standard 官方数据表）与标准库 `moonbitlang/core`。
+- **外部依赖**：仅依赖 [`LL728/moon_encoding@0.3.0`](https://mooncakes.io/docs/LL728/moon_encoding@0.3.0/cmd/main)（**Apache-2.0** 许可，WHATWG Encoding Standard 官方数据表；包页见链接，许可证为 Apache-2.0）与标准库 `moonbitlang/core`。
 - **复用部分**：底层字符集码表解码/编码（GBK/GB18030、UTF-8、UTF-16LE/BE）与 BOM 前缀识别由 `LL728/moon_encoding` 提供。
 - **自研部分**：无 BOM 编码嗅探决策（严格 RFC 3629 UTF-8 校验 + UTF-16 NUL 字节分布启发式 + GBK 回退）、CSV 方言自动嗅探、脏表头规范化（`col_N` / 重名后缀）与混排空列识别、免描述符列类型推断（含多数表决脏值检出）、流式 `line`/`col`/`field` 诊断、主键 Diff 语义与类型感知最小查询（`Expr` / `filter` / `select`）。
 
@@ -146,11 +146,18 @@ println(result.to_csv())
 
 ---
 
+## 环境要求
+
+- MoonBit 工具链，**moonc 版本不低于 1.0.0-rc3**（用 `moon version --all` 查看，输出含 `moonc v1.0.0-rc3+...` 或更高版本）；
+- 首次使用前运行 `moon update` 初始化本地注册表索引，否则解析依赖 `LL728/moon_encoding` 会失败；
+- 本包已发布到 mooncakes.io：`TangJinZhu-Dev/moonbit-csv@0.1.0`。
+
 ## 安装
 
 使用 `moon add` 添加依赖，并在 `moon.pkg` 中引入：
 
 ```bash
+moon update
 moon add TangJinZhu-Dev/moonbit-csv
 ```
 
@@ -160,6 +167,27 @@ import {
   "TangJinZhu-Dev/moonbit-csv",
 }
 ```
+
+### 最小完整示例（可直接复制运行）
+
+在已引入本包的 `main` 包中：
+
+```moonbit
+fn main {
+  // 构造原始字节：空表头 + 一行脏值，零配置自动识别
+  let bytes = @moonbit-csv.encode_bytes(
+    "id,,val\n1,,10\n2,,20\n3,,30\n4,,BAD\n",
+    Utf8,
+  ).unwrap()
+  let res = @moonbit-csv.parse_any(bytes)
+  println(res.summary())
+  for e in res.errors {
+    println(e)
+  }
+}
+```
+
+预期输出：摘要行包含 `encoding=UTF-8` 与 `empty_columns=[col_1]`（空表头被命名为 `col_1` 并识别为空列），随后诊断行给出 `val` 列脏值 `BAD` 的行/列/字段定位。
 
 ---
 
@@ -191,11 +219,25 @@ moon check --deny-warn
 # 运行完整测试套件（148 个单元测试，覆盖编码嗅探/GBK解码/推断/脏表头/流式诊断/Diff/查询/基础解析与边界情况）
 moon test
 
+# 构建
+moon build
+
 # 运行零配置链路演示（内嵌真实 GBK 字节 -> detect + decode + infer + diagnose + 跨编码 diff + filter/select + UTF-16LE）
 moon run cmd/main
+```
+
+`moon run cmd/main` 预期输出依次包含四段：
+
+```text
+=== moonbit-csv Zero-Config Pipeline Demo ===
+[1] Zero-Config Parse & Diagnose on Raw GBK Export (...)
+    Summary : encoding=GBK, ...
+[2] Cross-Encoding Primary-Key Diff (v1: GBK/';' vs v2: UTF-8-BOM/'\t')
+[3] Typed Filter & Select (已支付 == true AND 金额 > 250.0, ...)
+[4] UTF-16LE BOM + Surrogate-Pair Zero-Config Parse
 ```
 
 ## License
 
 - 本项目代码基于 [MIT License](LICENSE) 开源（Copyright (c) 2026 Tang Jinzhu）。
-- 依赖 [`LL728/moon_encoding`](https://mooncakes.io/) 基于 Apache-2.0 许可提供 WHATWG 字符集编解码表。
+- 依赖 [`LL728/moon_encoding@0.3.0`](https://mooncakes.io/docs/LL728/moon_encoding@0.3.0/cmd/main) 基于 Apache-2.0 许可提供 WHATWG 字符集编解码表。
