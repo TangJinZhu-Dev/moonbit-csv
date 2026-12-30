@@ -14,7 +14,27 @@ jobs:
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
       - name: Show MoonBit version
-        run: moon version
+        run: moon version --all
+      # Acceptance requires moonc >= 1.0.0-rc3. `moon version --all`
+      # prints e.g. "moonc v1.0.0-rc3+59b6157b9 (2026-12-22) ...".
+      - name: Verify moonc >= 1.0.0-rc3
+        run: |
+          python3 - <<'PY'
+          import re, subprocess, sys
+          out = subprocess.check_output(["moon", "version", "--all"], text=True)
+          print(out)
+          m = re.search(r"moonc v(\d+)\.(\d+)\.(\d+)(?:-rc(\d+))?", out)
+          if not m:
+              sys.exit("could not parse moonc version")
+          major, minor, patch = (int(m.group(i)) for i in (1, 2, 3))
+          rc = int(m.group(4)) if m.group(4) else None
+          ok = (major, minor, patch) > (1, 0, 0) or (
+              (major, minor, patch) == (1, 0, 0) and (rc is None or rc >= 3)
+          )
+          if not ok:
+              sys.exit(f"moonc {m.group(0)} is below required 1.0.0-rc3")
+          print("moonc version OK:", m.group(0))
+          PY
       - name: Cache MoonBit registry
         uses: actions/cache@v4
         with:
@@ -29,6 +49,8 @@ jobs:
         run: moon update
       - name: Check
         run: moon check --deny-warn
+      - name: Build
+        run: moon build
       - name: Format check
         run: moon fmt --check
       - name: Test
